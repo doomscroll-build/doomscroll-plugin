@@ -62,6 +62,7 @@ Options:
   --language <id>                 en ar es fr de pt tr hi id ja ko zh (default: your DoomScroll.build setting, else en)
   --notes <file.json|->           Your write-up of the change: components, architecture, how it works (see SKILL.md)
   --screen <image>=<caption>      A screenshot of the UI the change touches (repeat, up to 4), e.g. --screen before.png="Before: no bell"
+  --tag <label>                   video/local only: a #hashtag on the card, found by the feed's Hashtags filter (repeat, up to 8)
   --publish                      PR only: post progress, failures and the hosted video link
   --no-publish                   Keep the video private to DoomScroll.build (default)
   --shareable                    Enable a stable unguessable public MP4 link
@@ -109,7 +110,7 @@ const fail = (message, code = 1) => { process.stderr.write(`doomscroll: ${messag
 const log = message => process.stderr.write(`${message}\n`)
 
 function parseArgs(argv) {
-  const args = { _: [], include: [], screen: [], file: [] }
+  const args = { _: [], include: [], screen: [], file: [], tag: [] }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === '-h' || arg === '--help') args.help = true
@@ -132,7 +133,7 @@ function parseArgs(argv) {
       const key = arg.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase())
       const value = argv[++i]
       if (value === undefined) fail(`${arg} needs a value`)
-      if (key === 'include' || key === 'screen' || key === 'file') args[key].push(value); else args[key] = value
+      if (key === 'include' || key === 'screen' || key === 'file' || key === 'tag') args[key].push(value); else args[key] = value
     } else args._.push(arg)
   }
   return args
@@ -929,7 +930,8 @@ else if (command === 'download') {
 } else if (command === 'pr' || command === 'local' || command === 'video') {
   const notes = readNotes(args.notes), screens = readScreens(args.screen)
   const sharing = args.shareable ? { shareable: true } : args.private ? { shareable: false } : {}
-  const extras = { theme, ...(args.language ? { language: args.language } : {}), ...(notes ? { notes } : {}), ...(screens.length ? { screens } : {}), ...sharing }
+  if (args.tag.length && command === 'pr') fail('--tag works with video and local, not pr')
+  const extras = { theme, ...(args.tag.length ? { tags: args.tag } : {}), ...(args.language ? { language: args.language } : {}), ...(notes ? { notes } : {}), ...(screens.length ? { screens } : {}), ...sharing }
   const body = command === 'pr' ? { pr: parsePr(target), ...extras, ...sessionSource(), ...(args.publish ? { publish: true } : args.noPublish ? { publish: false } : {}), ...(args.auto ? { auto: true } : {}) }
     : command === 'video' ? { prompt: promptRequest(args._.slice(1).join(' '), args), ...extras, ...sessionSource() }
       : { change: localChange(args), ...extras, ...sessionSource() }
