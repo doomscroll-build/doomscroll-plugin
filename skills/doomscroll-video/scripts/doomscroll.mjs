@@ -31,7 +31,7 @@ const HELP = `Usage:
   doomscroll.mjs item get <id>                Print the item as the API returns it ({"item":{revision,state,responses,...}})
   doomscroll.mjs item reply <id> <text> [--revision <sha>]   Comment on the revision you reviewed (stale = 409, no comment); default: the current one
   doomscroll.mjs item tags <id> a,b
-  doomscroll.mjs item project <slug> <scheme.json>   Set a project's verdict scheme ({"verdicts":[{id,label,tone,emoji?}]})
+  doomscroll.mjs item project <slug> [<scheme.json>] [--group <name>]   Set a project's verdict scheme ({"verdicts":[{id,label,tone,emoji?}]}) and/or its group (one filter chip; --group "" removes it)
   doomscroll.mjs item events [--since <seq>] [--limit <n>]   Your change log after a sequence number (raw API JSON); exit 6 when the cursor was swept
   doomscroll.mjs push [file.jsonl|-]          Push things that need you (emails, mentions, tickets...) as review cards; stdin by default.
                                                One JSON object per line: {"app","id","title","summary", "url"?, "from"?, "at"?, "tags"?, "request"?}
@@ -41,6 +41,9 @@ const HELP = `Usage:
                                                content replaces the card only with a newer at; request defaults to true (false = FYI).
                                                Every line is checked before anything is sent. Prints one line per item:
                                                {"key","id","revision","status":"stored"|"unchanged","state","watchUrl"}
+  doomscroll.mjs stack <PR URL | owner/repo#n | local:<video id> | item:<item id or key>>... [--title <text>]
+                                               One link that opens these cards in this order (e.g. dependent PRs, base first);
+                                               prints {"url","count"}. Each viewer sees what their own account can open
   doomscroll.mjs status <id>
   doomscroll.mjs download <id> [--out <file.mp4>] [--gif <file.gif>]
   doomscroll.mjs video-comment <owner/repo#number | PR URL> --attachment <https://github.com/user-attachments/assets/…>
@@ -297,6 +300,12 @@ function parsePr(value) {
   return { owner: match[1], repo: match[2], number: Number(match[3]) }
 }
 
+function stackItem(value) {
+  if (value.startsWith('local:')) return { local: value.slice(6) }
+  if (value.startsWith('item:')) return { item: value.slice(5) }
+  return { pr: parsePr(value) }
+}
+
 function localChange(args) {
   let diff
   if (args.diffFile) diff = readFileSync(args.diffFile === '-' ? 0 : args.diffFile, 'utf8')
@@ -398,7 +407,7 @@ async function finish(video, args, extra = {}) {
   const opened = shouldOpen && watchUrl ? openInBrowser(watchUrl) : undefined
   const mp4 = await download(video.video.mp4Url, args.out || `doomscroll-${video.id}.mp4`)
   const gif = args.gif ? await download(video.video.gifUrl, args.gif) : undefined
-  process.stdout.write(`${JSON.stringify({ id: video.id, status: 'succeeded', mp4, ...(gif ? { gif } : {}), previewUrl: video.video.previewUrl, watchUrl: video.video.watchUrl, publish: video.publish, shareable: video.shareable, shareUrl: video.video.shareUrl, ...(video.video.appUrl ? { appUrl: video.video.appUrl } : {}), ...(shouldOpen ? { opened } : {}), ...extra })}\n`)
+  process.stdout.write(`${JSON.stringify({ id: video.id, status: 'succeeded', mp4, ...(gif ? { gif } : {}), previewUrl: video.video.previewUrl, watchUrl: video.video.watchUrl, publish: video.publish, shareable: video.shareable, shareUrl: video.video.shareUrl, ...(video.video.appUrl ? { appUrl: video.video.appUrl } : {}), ...(video.video.transcript ? { transcript: video.video.transcript } : {}), ...(shouldOpen ? { opened } : {}), ...extra })}\n`)
 }
 
 const args = parseArgs(process.argv.slice(2))
@@ -562,11 +571,12 @@ async function itemCommand(action, args) {
     if (!response.ok) fail(`${response.status} ${data.error || response.statusText}`, exitFor(response.status))
     return data
   }
-  if (!id) fail(`item ${action} needs ${action === 'post' ? 'a manifest file' : action === 'project' ? 'a project slug and a scheme file' : 'an item id'}`)
+  if (!id) fail(`item ${action} needs ${action === 'post' ? 'a manifest file' : action === 'project' ? 'a project slug' : 'an item id'}`)
   if (action === 'project') {
-    if (!args._[3]) fail('item project needs <slug> <scheme.json>')
-    let scheme
-    try { scheme = JSON.parse(readFileSync(args._[3], 'utf8')) } catch (error) { fail(`the scheme must be a JSON file: ${error.message}`) }
+    if (!args._[3] && args.group === undefined) fail('item project needs <slug> <scheme.json> and/or --group <name>')
+    let scheme = {}
+    if (args._[3]) try { scheme = JSON.parse(readFileSync(args._[3], 'utf8')) } catch (error) { fail(`the scheme must be a JSON file: ${error.message}`) }
+    if (args.group !== undefined) scheme = { ...scheme, group: args.group.trim() || null }
     return call(`/api/agent/projects/${encodeURIComponent(id)}`, scheme, 'PUT')
   }
   if (action === 'follow') {
@@ -899,6 +909,13 @@ else if (command === 'ask') {
     process.stdout.write(`${JSON.stringify({ ask: askSettings() })}
 `)
   }
+}
+else if (command === 'stack') {
+  const items = args._.slice(1).map(stackItem)
+  if (!items.length) fail('stack needs the cards in review order: doomscroll.mjs stack acme/api#12 acme/api#13 --title "Auth rollout"')
+  const stack = await call('/api/agent/stacks', { items, ...(args.title ? { title: args.title } : {}) })
+  log(`open it on ${new URL(stack.url).host}: ${stack.url}`)
+  process.stdout.write(`${JSON.stringify(stack)}\n`)
 }
 else if (command === 'me') process.stdout.write(`${JSON.stringify(await call('/api/agent/me'))}\n`)
 else if (command === 'gh') {

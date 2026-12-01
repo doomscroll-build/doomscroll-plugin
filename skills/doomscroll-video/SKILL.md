@@ -41,8 +41,11 @@ out thin or wrong.
   2. **The change**: what the PR changes, highlighted on the same diagram; a fix beat cuts to a close-up of the diff
      (`howItWorks`, the components marked `added`/`changed`/`removed`).
   3. **After**: the same path working the new way, with proof (your *after* flow, your "After:" screenshots).
-  4. **Blast radius**: what else the change reaches and what could break (`risks`, `audience`).
-  It ends on the decision: "The decision: merging means you accept <risk> to gain <benefit>" (or "No real risk here").
+  4. **Blast radius**: what else the change reaches and what could break (`risks`, `audience`), with a risk level
+     (low, medium or high) and the worst case with how likely it is.
+  Then the decision, or up to 3 decisions: "The decision(s): merging means you accept <risk> to gain <benefit>" (or
+  "No real risk here"). It may end with **Nits**: up to 3 small, non-blocking improvements ("If I were improving this,
+  I'd …"), left out when there are none.
 - **Screenshot beats**: the video cuts from the diagram to each screenshot you send, in a phone frame or a browser
   frame, at the moment it proves. "Before:" screenshots belong to Currently, "After:" ones to After.
 
@@ -271,13 +274,17 @@ node ${CLAUDE_SKILL_DIR}/scripts/doomscroll.mjs local --title "Cache search resu
   call has a deadline, `DOOMSCROLL_TIMEOUT_MS`; retry later, nothing was assumed done).
 - The same PR commit, skin and language is one video: submitting it again returns the existing one at no charge.
 
-Result: `{"id","status":"succeeded","mp4","gif","previewUrl","watchUrl","appUrl","shareable","shareUrl"}`. `shareUrl` is the stable public-by-link narrated MP4 when enabled; `previewUrl` is a public silent GIF;
+Result: `{"id","status":"succeeded","mp4","gif","previewUrl","watchUrl","appUrl","shareable","shareUrl","transcript"}`. `shareUrl` is the stable public-by-link narrated MP4 when enabled; `previewUrl` is a public silent GIF;
 `watchUrl` is where people watch it on doomscroll.build: `/watch/<token>`, which anyone with the link can open without signing in
 (a published PR video, or one shared by link), else the sign-in gated card of a private video; `appUrl` is always the in-app
-card (a PR's card, or `/?local=<id>` for local changes).
+card (a PR's card, or `/?local=<id>` for local changes). `transcript`, when the video has one, is its spoken text in
+seconds (`chapters`, `segments` with `start`/`end`/`text`/`chapter`); cite moments as `[m:ss]`, and `appUrl` plus `&t=<seconds>`
+opens the video at that second.
 
 **Always give the user the `watchUrl` as a clickable link**, and name the place: "Watch it on doomscroll.build: <link>". The
 same goes for stored review items (`item post`, `item get`): their `links.watchUrl` is the item's doomscroll.build page.
+When several PRs, videos or items must be reviewed in a fixed order (dependent PRs, base first), give one link instead:
+`doomscroll.mjs stack <PR URL> <PR URL> local:<video id> item:<item id> --title "<series>"` prints `{"url"}`.
 
 Watch or spot-check the MP4 before handing it over when you can (for example, extract a few frames with `ffmpeg` if it
 is installed). If the video misses something important, improve the notes and submit again; a changed local diff or

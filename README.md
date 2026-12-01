@@ -73,8 +73,8 @@ Send `Authorization: Bearer <key>` with a key from Settings → Agent access.
    changed and what could break. For a change you can see, it walks through the real UI and captures before/after
    screenshots (a screen recording becomes up to 4 key frames).
 2. DoomScroll.build turns the PR or diff plus the notes and screenshots into a 1–2 minute portrait video, in any of 12 languages:
-   one animated diagram of the real components, in four chapters (Currently → The change → After → Blast radius), cutting
-   to your screenshots, ending on what merging means.
+   one animated diagram of the real components, in chapters (Currently → The change → After → Blast radius with a risk level and worst case), cutting
+   to your screenshots, ending on what merging means and any small improvements worth making.
 3. Your agent downloads the MP4, or explicitly requests PR publication with `publish: true` / `--publish`. DoomScroll.build posts
    status, its hosted preview/link and failure guidance using your GitHub account. No organization App installation is needed.
    Default requests remain private. Stealth mode must be off and repository write access is required. Videos are never uploaded to GitHub.
@@ -95,13 +95,14 @@ bearer-token API (`Authorization: Bearer <key>`). The key comes from `doomscroll
 | `POST /api/agent/videos` `{"prompt": {"text", "title"?, "content"?, "files"?: [{"name", "text" \| "data"}]}, "language"?, "notes"?, "screens"?, "tags"?, "shareable"?, "source"?}` | Video of anything that is not a code change (a topic, an explanation, notes, a document); DoomScroll.build picks the form. `text` ≤ 8,000 characters, `title` ≤ 120 (default: the first line), `content` Markdown ≤ 200 KB, ≤ 4 `files` (plain file names; UTF-8 `text` or base64 `data`, ≤ 1 MB each, ≤ 2 MB in all). Stored and shared like a local change; `doomscroll.mjs video` sends it |
 | `POST /api/agent/study` `{"study": {"text", "title"?, "content"?, "files"?}, "language"?}` | A study pack (same limits as `prompt`): the planner writes 3–5 subtopics from the basics up, then each gets a video and 3–5 flashcards (text cards with the answer in a `back` panel), all tagged `study-<slug>`. Answers `202 {"pack": {"id", "title", "tag", "status": "planning", "estimatedCredits", "links": {"feedUrl"}}}`; 1 credit for the plan (refunded if planning fails) plus 1 per video; `doomscroll.mjs study` sends it |
 | `GET /api/agent/study/<id>` | `{"pack": {"id", "title", "tag", "status": "planning" \| "ready" \| "failed", "videos", "flashcards", "error"?, "links"}}` |
-| `GET /api/agent/videos/<id>` | Status/progress, `publish`, `shareable`, `links`, and when ready authenticated downloads |
+| `GET /api/agent/videos/<id>` | Status/progress, `publish`, `shareable`, `links`, and when ready authenticated downloads plus `video.transcript` (`{chapters: [{name, start, end}], segments: [{start, end, text, chapter}]}` in seconds, or null) |
 | `POST /api/agent/videos/<id>/sharing` `{"shareable": true|false}` | Enable or revoke its stable unguessable public MP4 link |
 | `GET /api/agent/events?since=<id>&limit=<n>` | What changed for this key's login after event `since` (exclusive; default 0, ≤ 500 per page), oldest first, as `{events: [{id, type, source, subject, time, task, media, data}]}`: `task.queued` / `task.stage` / `task.failed` / `task.succeeded` (`media` = the finished video's token) and `submission.created` (`data.duplicate`). Events are kept 30 days; `410 {resync: true}` means `since` is older than what is kept, so re-read your videos and continue from the newest id |
 | `POST /api/agent/items` `{"item": {"key": "ext:<project>/<id>", "title", "description"?, "tags"?}, "text" \| "url": {"url", "excerpt"?}, "request"?, "postedAt"?, "source"?}` | A Markdown or link review card (≤ 256 KiB) for any key owner; `doomscroll.mjs push` sends these. Same key = same card; unchanged content answers `duplicate` with no new revision |
 | `doomscroll.mjs ask on\|off\|status`, `ask --hook`, `ask --settle` | Claude Code questions as feed cards: `POST /api/agent/items` with `"choices": {"multi"?, "options": [{"id", "label", "tone": "accept"}]}` (the card's own answer set), then `GET /api/agent/responses?items=<id,…>` (only those cards, and only they count as delivered) for your answer: `approve`/`verdict` with `option`, a multi-select `verdict` with `options`, or a `comment`. `limit=<n>` keeps the newest n |
 | `doomscroll.mjs report on\|off\|status`, `report --hook` | Private (on by default) session status and designated completion cards through `POST /api/agent/items` (`ext:claude-status/<hash>` with `request: false`, `ext:claude-completion/<hash>-<turn>-<hash>` with `request: true`) |
 | `GET /api/agent/me` | The key's GitHub login, credits and `connection` (`automatic`: the GitHub App makes your PR videos by itself; `installations`, `finished`, `failed`, `connectUrl`) |
+| `POST /api/agent/stacks` `{"items": [{"pr": {"owner", "repo", "number"}} \| {"local": "<video id>"} \| {"item": "<itemId or key>"}], "title"?}` | One link (`{"url", "count"}`) that opens 1–50 existing cards in this order, e.g. dependent PRs to review base first. Nothing is stored; each viewer sees what their own account can open. `doomscroll.mjs stack` sends it |
 | `POST /api/agent/github` `{"text"}` | The user's GitHub CLI tokens (`gh auth status --show-token` output, sent by `doomscroll.mjs gh` after the user agrees), so DoomScroll.build reads orgs where the App is not installed; answers `{connected, skipped}` |
 | `POST /api/agent/v1/audio/speech`, `POST /api/agent/v1/audio/transcriptions` | OpenAI-compatible voice, metered in credits |
 | `POST /api/agent/device`, `POST /api/agent/device/token` | Browser sign-in by device code |
@@ -162,6 +163,7 @@ node doomscroll.mjs item get <id>                     # the raw {item}: current 
 node doomscroll.mjs item reply <id> "Ready for another look" --revision <sha>   # the revision you reviewed; a newer one = 409, no comment
 node doomscroll.mjs item tags <id> audio,ready
 node doomscroll.mjs item project demo scheme.json     # {"verdicts":[{"id":"ship","label":"Ship","tone":"accept"}]}
+node doomscroll.mjs item project demo --group acme    # one "acme" filter chip for all its projects; --group "" removes it
 node doomscroll.mjs item events --since 0 --limit 100  # raw API JSON; exit 6 + {"error":"resync",...} when the cursor was swept
 ```
 
@@ -190,7 +192,7 @@ attempts or deadlines (retry later; nothing is assumed done).
 | `GET /api/agent/items/:id` | `{item}` with revisions, media, responses, derived pending/accepted/blocked state and `links.watchUrl` |
 | `GET /api/agent/items?tags=a,b&project=demo` | `{items}`; tags use AND |
 | `PUT /api/agent/items/:id/tags` | `{tags:["a","b"]}`; answers `{item}` |
-| `PUT /api/agent/projects/:name` | `{verdicts:[{id,label,emoji?,tone}]}`; tone accept/revise/reject; answers `{project:{name,verdicts}}` |
+| `PUT /api/agent/projects/:name` | `{verdicts?:[{id,label,emoji?,tone}], group?: string\|null}`; tone accept/revise/reject; an omitted field keeps its value, `group:null` ungroups; answers `{project:{name,verdicts,group?}}` |
 | `POST /api/agent/items/:id/responses` | `{kind,revision,option?,text?,source?}`; kind approve/verdict/comment/like/done/clear; optional source identifies an API sender and prevents self-echo; stale revision 409; answers `{response,state,duplicate}` |
 | `GET /api/agent/responses?project=demo&since=0&latest=1` | `{responses}`; durable history, numeric response-ID cursor, each row includes current derived state |
 | `GET /api/agent/tags` | `{tags:[{tag,count}]}` |
