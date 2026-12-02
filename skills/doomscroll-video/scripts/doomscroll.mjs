@@ -4,7 +4,7 @@
 // Dependency-free (Node 18+). Reads the key from DOOMSCROLL_API_KEY or the browser sign-in saved by `login`, and never prints it.
 // MIT License. See ../../../LICENSE.
 import { clientHeaders } from './release.mjs'
-import { reportHook, reportingSettings } from './reporting.mjs'
+import { digest, reportHook, reportingSettings } from './reporting.mjs'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { chmodSync, closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -42,8 +42,10 @@ const HELP = `Usage:
                                                Every line is checked before anything is sent. Prints one line per item:
                                                {"key","id","revision","status":"stored"|"unchanged","state","watchUrl"}
   doomscroll.mjs stack <PR URL | owner/repo#n | local:<video id> | item:<item id or key>>... [--title <text>]
-                                               One link that opens these cards in this order (e.g. dependent PRs, base first);
-                                               prints {"url","count"}. Each viewer sees what their own account can open
+                                               Saves these cards as a stack on DoomScroll.build, in this order (related PRs from any
+                                               account, dependent PRs base first); the same --title adds to that stack. Prints
+                                               {"id","title","count","url"}. Each viewer sees what their own accounts can open
+  doomscroll.mjs session name <title>          Title the stack of this Claude Code session: every card it posts is grouped there
   doomscroll.mjs status <id>
   doomscroll.mjs download <id> [--out <file.mp4>] [--gif <file.gif>]
   doomscroll.mjs video-comment <owner/repo#number | PR URL> --attachment <https://github.com/user-attachments/assets/…>
@@ -151,9 +153,11 @@ const CONFIG = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), '
 const CREDENTIALS = join(CONFIG, 'credentials.json'), SETTINGS = join(CONFIG, 'settings.json'), REPORTING_OFF = join(CONFIG, 'reporting-off')
 const saved = () => { try { return JSON.parse(readFileSync(CREDENTIALS, 'utf8'))[origin]?.apiKey } catch { return undefined } }
 const key = process.env.DOOMSCROLL_API_KEY || saved()
+/** The Claude Code session this runs in, hashed: everything it posts joins that session's stack on DoomScroll.build. */
+const SESSION = process.env.CLAUDE_CODE_SESSION_ID ? digest(process.env.CLAUDE_CODE_SESSION_ID) : undefined
 const headers = () => {
   if (!key) fail('not signed in. Run: doomscroll.mjs login (or export DOOMSCROLL_API_KEY from DoomScroll.build Settings -> Agent access).', 3)
-  return { Authorization: `Bearer ${key}`, Accept: 'application/json' }
+  return { Authorization: `Bearer ${key}`, Accept: 'application/json', ...(SESSION ? { 'X-DoomScroll-Session': SESSION } : {}) }
 }
 const bounded = (value, fallback, min, max) => { const n = Number(value); return value === undefined || value === '' ? fallback : Number.isFinite(n) && n >= min && n <= max ? Math.floor(n) : fail(`${value} is out of range ${min}..${max}`) }
 const READ_MS = bounded(process.env.DOOMSCROLL_TIMEOUT_MS, 30_000, 100, 3_600_000)
@@ -747,10 +751,10 @@ function askSettings() {
   return { on: ask.on === true, wait: askWait(process.env.DOOMSCROLL_ASK_WAIT || ask.wait || ASK.wait) }
 }
 /** One quiet API call for the hooks: the data, or undefined on any failure (a hook must never fail Claude's tool call). A deadline means one attempt; none left means no call. */
-async function quiet(path, body, deadline) {
+async function quiet(path, body, deadline, extra = {}) {
   if (deadline !== undefined && deadline <= 0) return undefined
   try {
-    const answer = await http(`/api/agent${path}`, { method: body ? 'POST' : 'GET', headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, purpose: body ? 'write' : 'read', ...(deadline ? { deadline, retry: false } : {}) })
+    const answer = await http(`/api/agent${path}`, { method: body ? 'POST' : 'GET', headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...extra }, body: body ? JSON.stringify(body) : undefined, purpose: body ? 'write' : 'read', ...(deadline ? { deadline, retry: false } : {}) })
     return !answer.transient && answer.response.ok ? answer.data : undefined
   } catch { return undefined }
 }
@@ -916,6 +920,12 @@ else if (command === 'stack') {
   const stack = await call('/api/agent/stacks', { items, ...(args.title ? { title: args.title } : {}) })
   log(`open it on ${new URL(stack.url).host}: ${stack.url}`)
   process.stdout.write(`${JSON.stringify(stack)}\n`)
+}
+else if (command === 'session') {
+  const title = args._.slice(2).join(' ').trim()
+  if (target !== 'name' || !title) fail('usage: doomscroll.mjs session name "<stack title>"')
+  if (!SESSION) fail('session name works inside a Claude Code session (CLAUDE_CODE_SESSION_ID is not set). Use: doomscroll.mjs stack <cards…> --title "<title>"')
+  process.stdout.write(`${JSON.stringify(await call('/api/agent/sessions/name', { title }))}\n`)
 }
 else if (command === 'me') process.stdout.write(`${JSON.stringify(await call('/api/agent/me'))}\n`)
 else if (command === 'gh') {

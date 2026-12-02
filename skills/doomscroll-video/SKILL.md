@@ -283,8 +283,10 @@ opens the video at that second.
 
 **Always give the user the `watchUrl` as a clickable link**, and name the place: "Watch it on doomscroll.build: <link>". The
 same goes for stored review items (`item post`, `item get`): their `links.watchUrl` is the item's doomscroll.build page.
-When several PRs, videos or items must be reviewed in a fixed order (dependent PRs, base first), give one link instead:
-`doomscroll.mjs stack <PR URL> <PR URL> local:<video id> item:<item id> --title "<series>"` prints `{"url"}`.
+Everything you post from this Claude Code session is grouped in its stack on doomscroll.build; name it with
+`doomscroll.mjs session name "<short title>"`. To group existing related cards (PRs from any repo or account, in review
+order, base first), save a named stack: `doomscroll.mjs stack <PR URL> <PR URL> local:<video id> item:<item id> --title "<name>"`
+prints `{"id", "url"}`; the same `--title` adds to that stack later. Give the user the `url`.
 
 Watch or spot-check the MP4 before handing it over when you can (for example, extract a few frames with `ffmpeg` if it
 is installed). If the video misses something important, improve the notes and submit again; a changed local diff or

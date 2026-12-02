@@ -1,8 +1,22 @@
 import { createHash } from 'node:crypto'
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs'
-import { join } from 'node:path'
+import { hostname } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
 
-const digest = value => createHash('sha256').update(value).digest('hex')
+export const digest = value => createHash('sha256').update(value).digest('hex')
+/** The checked-out branch, read from .git/HEAD (a worktree's .git file points at its own HEAD); no git process is started. */
+export function gitBranch(cwd) {
+  if (typeof cwd !== 'string' || !cwd) return
+  for (let dir = resolve(cwd), i = 0; i < 40; dir = dirname(dir), i++) {
+    try {
+      const git = join(dir, '.git')
+      const head = statSync(git).isDirectory() ? join(git, 'HEAD') : join(resolve(dir, /^gitdir: (.+)$/m.exec(readFileSync(git, 'utf8'))[1].trim()), 'HEAD')
+      return /^ref: refs\/heads\/(.+)$/m.exec(readFileSync(head, 'utf8'))?.[1].slice(0, 200)
+    } catch { /* not here */ }
+    if (dirname(dir) === dir) return
+  }
+}
+const clip = (value, max) => typeof value === 'string' && value.trim() ? [...value.trim().replace(/\s+/g, ' ')].slice(0, max).join('') : undefined
 const statuses = {
   SessionStart: 'started', UserPromptSubmit: 'working', PermissionRequest: 'permission needed',
   Notification: 'permission needed', Stop: 'turn ended', StopFailure: 'turn failed', SessionEnd: 'exited',
@@ -33,7 +47,7 @@ export function completion(message) {
   const summary = bytes.toString('utf8').replace(/�$/, '')
   return { summary, links }
 }
-const LOCK_STALE_MS = 5000
+const LOCK_STALE_MS = 5000, TOOL_BEAT_MS = 600_000
 const alive = pid => { try { process.kill(pid, 0); return true } catch (error) { return error.code === 'EPERM' } }
 /** A hook killed by its timeout, SessionEnd teardown or Ctrl+C leaves its lock behind; a resumed session must not wait on it forever. */
 export function abandoned(lock, now = Date.now()) {
@@ -59,32 +73,30 @@ export async function reportHook({ input, config, scope, quiet, settings }) {
   }
   if (fd === undefined) return
   try {
-    let state = { turn: 0, tools: [], seen: [], status: 'started' }
+    let state = { turn: 0, seen: [], status: 'started' }
     try { state = JSON.parse(readFileSync(file, 'utf8')) } catch { /* first event */ }
     const tool = ['PostToolUse', 'PostToolUseFailure'].includes(event)
     const eventId = digest(JSON.stringify([event, input.tool_use_id || '', input.prompt_id || '', input.last_assistant_message || '', input.background_tasks?.length ?? null, input.session_crons?.length ?? null]))
     if (state.seen.includes(eventId) && event !== 'UserPromptSubmit') return
     state.seen = [...state.seen, eventId].slice(-200)
-    if (event === 'UserPromptSubmit') { state.turn++; state.tools = []; state.status = statuses[event] }
-    else if (tool) {
-      const name = typeof input.tool_name === 'string' && /^[A-Za-z][A-Za-z0-9_.:-]{0,79}$/.test(input.tool_name) ? input.tool_name : 'unknown'
-      const outcome = event === 'PostToolUse' ? 'success' : 'failure'
-      if (!state.tools.some(t => t.name === name && t.outcome === outcome) && state.tools.length < 50) state.tools.push({ name, outcome })
-    } else state.status = statuses[event]
+    if (event === 'UserPromptSubmit') { state.turn++; state.status = statuses[event]; state.title ??= clip(input.prompt, 80) }
+    else if (!tool) state.status = statuses[event]
     if (event === 'Stop') {
       state.background = Array.isArray(input.background_tasks) ? Math.min(input.background_tasks.length, 1000) : null
       state.scheduled = Array.isArray(input.session_crons) ? Math.min(input.session_crons.length, 1000) : null
       if (state.background || state.scheduled) state.status = 'waiting for background work'
     }
     const done = event === 'Stop' ? completion(input.last_assistant_message) : undefined
-    const report = done
-      ? { item: { key: `ext:claude-completion/${session}-${state.turn}-${digest(JSON.stringify(done)).slice(0, 16)}`, title: 'Claude completion summary', project: 'agent-sessions', tags: ['completion'] }, text: [done.summary, ...done.links].join('\n\n'), request: true }
-      : { item: { key: `ext:claude-status/${session}`, title: 'Claude session status', project: 'agent-sessions', tags: ['session-status'] }, text: `Status: ${state.status}\n\nBackground tasks: ${state.background ?? 'unknown'}\nScheduled tasks: ${state.scheduled ?? 'unknown'}\n\n${state.tools.map(t => `- ${t.name}: ${t.outcome}`).join('\n')}`, request: false }
-    const payloadHash = digest(JSON.stringify(report))
-    // Tool events accumulate locally. A lifecycle boundary sends the coalesced result once.
-    if (!tool && payloadHash !== state.sent) {
-      const answer = await quiet('/items', report, Math.max(1, until - Date.now()))
-      if (answer) state.sent = payloadHash
+    const headers = { 'X-DoomScroll-Session': session }
+    // Every lifecycle event is one heartbeat; tool calls send one at most every 10 minutes, so a long turn stays live on DoomScroll.
+    if (!tool || start - (state.beatAt ?? 0) > TOOL_BEAT_MS) {
+      state.beatAt = start
+      const beat = { sid: session, event, status: state.status, client: 'claude-code', cwdName: clip(basename(String(input.cwd ?? '')), 200), branch: gitBranch(input.cwd), host: clip(hostname(), 200), title: state.title }
+      await quiet('/sessions/heartbeat', JSON.parse(JSON.stringify(beat)), Math.max(1, until - Date.now() - (done ? 400 : 0)), headers)
+    }
+    if (done) {
+      const report = { item: { key: `ext:claude-completion/${session}-${state.turn}-${digest(JSON.stringify(done)).slice(0, 16)}`, title: 'Claude completion summary', project: 'agent-sessions', tags: ['completion'] }, text: [done.summary, ...done.links].join('\n\n'), request: true }
+      await quiet('/items', report, Math.max(1, until - Date.now()), headers)
     }
     const temporary = `${file}.${process.pid}.tmp`
     writeFileSync(temporary, JSON.stringify(state), { mode: 0o600 })
