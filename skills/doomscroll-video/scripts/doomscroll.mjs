@@ -5,10 +5,11 @@
 // MIT License. See ../../../LICENSE.
 import { clientHeaders } from './release.mjs'
 import { digest, reportHook, reportingSettings } from './reporting.mjs'
+import { scanTranscripts, transcriptRoots } from './backfill.mjs'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { chmodSync, closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, hostname } from 'node:os'
 import { basename, dirname, join, resolve, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -45,6 +46,9 @@ const HELP = `Usage:
                                                Saves these cards as a stack on DoomScroll.build, in this order (related PRs from any
                                                account, dependent PRs base first); the same --title adds to that stack. Prints
                                                {"id","title","count","url"}. Each viewer sees what their own accounts can open
+  doomscroll.mjs stack backfill [--dry-run] [--root <dir>]...   Group your past Claude Code sessions' cards into their session
+                                               stacks, from this machine's transcripts (sends only session digests, 80-character
+                                               titles, folder and branch names, times and card links); safe to rerun
   doomscroll.mjs session name <title>          Title the stack of this Claude Code session: every card it posts is grouped there
   doomscroll.mjs status <id>
   doomscroll.mjs download <id> [--out <file.mp4>] [--gif <file.gif>]
@@ -115,7 +119,7 @@ const fail = (message, code = 1) => { process.stderr.write(`doomscroll: ${messag
 const log = message => process.stderr.write(`${message}\n`)
 
 function parseArgs(argv) {
-  const args = { _: [], include: [], screen: [], file: [], tag: [] }
+  const args = { _: [], include: [], screen: [], file: [], tag: [], root: [] }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === '-h' || arg === '--help') args.help = true
@@ -134,11 +138,12 @@ function parseArgs(argv) {
     else if (arg === '--or-shareable') args.orShareable = true
     else if (arg === '--hook') args.hook = true
     else if (arg === '--settle') args.settle = true
+    else if (arg === '--dry-run') args.dryRun = true
     else if (arg.startsWith('--')) {
       const key = arg.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase())
       const value = argv[++i]
       if (value === undefined) fail(`${arg} needs a value`)
-      if (key === 'include' || key === 'screen' || key === 'file' || key === 'tag') args[key].push(value); else args[key] = value
+      if (key === 'include' || key === 'screen' || key === 'file' || key === 'tag' || key === 'root') args[key].push(value); else args[key] = value
     } else args._.push(arg)
   }
   return args
@@ -912,6 +917,24 @@ else if (command === 'ask') {
     } else if (target && target !== 'status') fail('ask takes on, off or status')
     process.stdout.write(`${JSON.stringify({ ask: askSettings() })}
 `)
+  }
+}
+else if (command === 'stack' && target === 'backfill') {
+  // Retroactive grouping: each past Claude Code session on this machine and the cards it made, read from local transcripts.
+  // Only the session digest, its first prompt (80 characters), folder name, branch, host name, times and card locators are sent.
+  const roots = transcriptRoots(homedir(), process.env, args.root)
+  if (!roots.length) fail('no Claude Code transcripts found; pass --root <dir> (a folder of project transcript folders)')
+  const host = hostname().trim().slice(0, 200), sessions = (await scanTranscripts(roots, { host: new URL(origin).host })).map(session => ({ ...session, ...(host ? { host } : {}) }))
+  const cards = sessions.reduce((sum, session) => sum + session.cards.length, 0)
+  log(`${sessions.length} session${sessions.length === 1 ? '' : 's'} with ${cards} card${cards === 1 ? '' : 's'} in ${roots.join(', ')}`)
+  if (args.dryRun) for (const session of sessions) process.stdout.write(`${JSON.stringify({ ...session, sid: session.sid.slice(0, 12) })}\n`)
+  else {
+    const total = { sessions: { created: 0, cards: 0 }, local: { created: 0, cards: 0 } }
+    for (let i = 0; i < Math.max(sessions.length, 1); i += 100) {
+      const answer = await call('/api/agent/sessions/backfill', { sessions: sessions.slice(i, i + 100) })
+      for (const part of ['sessions', 'local']) for (const field of ['created', 'cards']) total[part][field] += answer[part][field]
+    }
+    process.stdout.write(`${JSON.stringify(total)}\n`)
   }
 }
 else if (command === 'stack') {
