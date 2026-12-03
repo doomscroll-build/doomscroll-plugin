@@ -472,8 +472,8 @@ function watermark(input, output, jingle, jingleStart, threads) {
     // The jingle starts with the outro; the video's own audio (if any) is padded with silence under it.
     `[4:a]atrim=0:${O},afade=t=out:st=${O - 0.3}:d=0.3,aresample=48000,aformat=channel_layouts=stereo,adelay=delays=${Math.round(D * 1000)}:all=1,volume=0.45[jingle]`,
     hasAudio ? `[0:a]aresample=48000,aformat=channel_layouts=stereo,apad=pad_dur=${O}[voice];[voice][jingle]amix=inputs=2:duration=first:normalize=0[mix]` : `[jingle]apad=whole_dur=${D + O}[mix]`,
-    // Phone video is mastered near -14 LUFS; TTS arrives near -25, so it played ~10 dB quieter than everything around it.
-    `[mix]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,aformat=channel_layouts=stereo[a]`,
+    // Owner (2026-12-03): twice the old -14 LUFS. Speech peaks block plain loudnorm at about -11, so the compressor goes first. Same chain as renderer LOUDNORM.
+    `[mix]acompressor=threshold=-28dB:ratio=6:attack=3:release=60,loudnorm=I=-8:TP=-1:LRA=5,aresample=48000,aformat=channel_layouts=stereo[a]`,
   ].join(';')
   const image = name => ['-loop', '1', '-framerate', '30', '-t', String(O), '-i', join(ASSETS, name)]
   run(ffmpeg, ['-v', 'error', '-y', '-threads', threads ?? '2', '-i', input, '-loop', '1', '-framerate', '30', '-t', String(D), '-i', join(ASSETS, 'watermark.png'), ...image('mark.png'), ...image('outro-text.png'), ...(jingle ? ['-ss', String(Number(jingleStart) || 0)] : []), '-i', jingle || join(ASSETS, 'jingle.m4a'),
