@@ -408,15 +408,24 @@ async function waitStudy(id, args) {
   }
 }
 
+/** One stderr line when the PR moved past the commit the video explains (`stale` from `GET /videos/:id`). */
+function logStale(video) {
+  const stale = video.stale
+  if (!stale) return
+  const sha = video.pr?.sha ? `${video.pr.sha.slice(0, 7)}, ` : ''
+  log(`outdated: made for ${sha}${stale.rewritten ? 'the PR was rewritten since' : `the PR has ${stale.commitsBehind} newer commit${stale.commitsBehind === 1 ? '' : 's'} (+${stale.additions} -${stale.deletions})`}`)
+}
+
 async function finish(video, args, extra = {}) {
   if (video.status === 'failed') { process.stdout.write(`${JSON.stringify({ id: video.id, status: 'failed', error: video.error })}\n`); process.exit(2) }
   const watchUrl = video.links?.watchUrl || video.video?.watchUrl
   if (watchUrl) log(`watch it on ${host}: ${watchUrl}${unlisted(watchUrl) ? ' (anyone with the link)' : ''}`)
+  logStale(video)
   const shouldOpen = !args.noOpen && !args.auto && (args.open || command === 'pr' || command === 'local' || command === 'video')
   const opened = shouldOpen && watchUrl ? openInBrowser(watchUrl) : undefined
   const mp4 = await download(video.video.mp4Url, args.out || `doomscroll-${video.id}.mp4`)
   const gif = args.gif ? await download(video.video.gifUrl, args.gif) : undefined
-  process.stdout.write(`${JSON.stringify({ id: video.id, status: 'succeeded', mp4, ...(gif ? { gif } : {}), previewUrl: video.video.previewUrl, watchUrl: video.video.watchUrl, publish: video.publish, shareable: video.shareable, shareUrl: video.video.shareUrl, ...(video.video.appUrl ? { appUrl: video.video.appUrl } : {}), ...(video.video.transcript ? { transcript: video.video.transcript } : {}), ...(shouldOpen ? { opened } : {}), ...extra })}\n`)
+  process.stdout.write(`${JSON.stringify({ id: video.id, status: 'succeeded', mp4, ...(gif ? { gif } : {}), previewUrl: video.video.previewUrl, watchUrl: video.video.watchUrl, publish: video.publish, shareable: video.shareable, shareUrl: video.video.shareUrl, ...(video.video.appUrl ? { appUrl: video.video.appUrl } : {}), ...(video.video.transcript ? { transcript: video.video.transcript } : {}), ...(shouldOpen ? { opened } : {}), ...(video.stale ? { stale: video.stale } : {}), ...extra })}\n`)
 }
 
 const args = parseArgs(process.argv.slice(2))
@@ -472,8 +481,8 @@ function watermark(input, output, jingle, jingleStart, threads) {
     // The jingle starts with the outro; the video's own audio (if any) is padded with silence under it.
     `[4:a]atrim=0:${O},afade=t=out:st=${O - 0.3}:d=0.3,aresample=48000,aformat=channel_layouts=stereo,adelay=delays=${Math.round(D * 1000)}:all=1,volume=0.45[jingle]`,
     hasAudio ? `[0:a]aresample=48000,aformat=channel_layouts=stereo,apad=pad_dur=${O}[voice];[voice][jingle]amix=inputs=2:duration=first:normalize=0[mix]` : `[jingle]apad=whole_dur=${D + O}[mix]`,
-    // Owner (2026-12-03): twice the old -14 LUFS. Speech peaks block plain loudnorm at about -11, so the compressor goes first. Same chain as renderer LOUDNORM.
-    `[mix]acompressor=threshold=-28dB:ratio=6:attack=3:release=60,loudnorm=I=-8:TP=-1:LRA=5,aresample=48000,aformat=channel_layouts=stereo[a]`,
+    // Loud but not squished (owner 2026-12-04): gentle loudnorm, +3 dB, a look-ahead peak limiter. Safe on an already mastered mix. Same chain as renderer LOUDNORM.
+    `[mix]loudnorm=I=-11:TP=-1.5:LRA=11,volume=3dB,alimiter=limit=0.84:attack=5:release=100:level=false,aresample=48000,aformat=channel_layouts=stereo[a]`,
   ].join(';')
   const image = name => ['-loop', '1', '-framerate', '30', '-t', String(O), '-i', join(ASSETS, name)]
   run(ffmpeg, ['-v', 'error', '-y', '-threads', threads ?? '2', '-i', input, '-loop', '1', '-framerate', '30', '-t', String(D), '-i', join(ASSETS, 'watermark.png'), ...image('mark.png'), ...image('outro-text.png'), ...(jingle ? ['-ss', String(Number(jingleStart) || 0)] : []), '-i', jingle || join(ASSETS, 'jingle.m4a'),
@@ -964,6 +973,7 @@ else if (command === 'status') {
   const { video } = await call(`/api/agent/videos/${encodeURIComponent(target)}`)
   const watchUrl = video.links?.watchUrl || video.video?.watchUrl
   if (watchUrl) { log(`watch it on ${host}: ${watchUrl}`); if (args.open && !args.noOpen) openInBrowser(watchUrl) }
+  logStale(video)
   process.stdout.write(`${JSON.stringify(video)}\n`)
 }
 else if (command === 'share' || command === 'unshare') {
