@@ -48,7 +48,7 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/doomscroll-video/scripts/doomscroll.mjs\" ask --hook",
-            "timeout": 600
+            "timeout": 1830
           }
         ]
       }

@@ -35,10 +35,13 @@ When you ask for a video yourself, the agent shows its page link right away. Whe
 ### Answer Claude's questions from your phone (opt-in)
 
 `node <skill>/scripts/doomscroll.mjs ask on` sends each multiple-choice question Claude Code asks you (AskUserQuestion) to your
-DoomScroll.build feed as a card: tap an option, pick several and Send, or type your own answer. Claude waits for it (up to 570 s,
-`ask on --wait <seconds>`, at most 590), and the card shows where your answer got to: Sent → Claude has it → Claude continued.
+DoomScroll.build feed as a card: tap an option, pick several and Send, type your own answer, or Decide for me. Each card also
+gets a short narrated video of the question (1 credit; `ask on --video off` for none), which ends on the options; your answer
+never waits for it. Claude waits for your answer (up to 30 minutes with videos, 570 s without; `ask on --wait <seconds>`, at
+most 1800), and the card shows where your answer got to: Sent → Claude has it → Claude continued.
 No answer in time, signed out or offline: the question opens in the terminal as usual and the card says so. The terminal is
-locked while Claude waits. Only the question, its options and the folder's name are sent. `ask off` turns it off (the default).
+locked while Claude waits. Only the question, its options (with previews), the folder's name and, for the video, Claude's last
+message before asking are sent. `ask off` turns it off (the default).
 
 ### Private session reporting (on by default)
 
@@ -99,7 +102,7 @@ bearer-token API (`Authorization: Bearer <key>`). The key comes from `doomscroll
 | `POST /api/agent/videos/<id>/sharing` `{"shareable": true|false}` | Enable or revoke its stable unguessable public MP4 link |
 | `GET /api/agent/events?since=<id>&limit=<n>` | What changed for this key's login after event `since` (exclusive; default 0, ≤ 500 per page), oldest first, as `{events: [{id, type, source, subject, time, task, media, data}]}`: `task.queued` / `task.stage` / `task.failed` / `task.succeeded` (`media` = the finished video's token) and `submission.created` (`data.duplicate`). Events are kept 30 days; `410 {resync: true}` means `since` is older than what is kept, so re-read your videos and continue from the newest id |
 | `POST /api/agent/items` `{"item": {"key": "ext:<project>/<id>", "title", "description"?, "tags"?}, "text" \| "url": {"url", "excerpt"?}, "request"?, "postedAt"?, "source"?}` | A Markdown or link review card (≤ 256 KiB) for any key owner; `doomscroll.mjs push` sends these. Same key = same card; unchanged content answers `duplicate` with no new revision |
-| `doomscroll.mjs ask on\|off\|status`, `ask --hook`, `ask --settle` | Claude Code questions as feed cards: `POST /api/agent/items` with `"choices": {"multi"?, "options": [{"id", "label", "tone": "accept"}]}` (the card's own answer set), then `GET /api/agent/responses?items=<id,…>` (only those cards, and only they count as delivered) for your answer: `approve`/`verdict` with `option`, a multi-select `verdict` with `options`, or a `comment`. `limit=<n>` keeps the newest n |
+| `doomscroll.mjs ask on\|off\|status`, `ask --hook`, `ask --settle` | Claude Code questions as feed cards: `POST /api/agent/items` with `"choices": {"multi"?, "options": [{"id", "label", "tone": "accept"}]}` (the card's own answer set), then `GET /api/agent/responses?items=<id,…>` (only those cards, and only they count as delivered) for your answer: `approve`/`verdict` with `option`, a multi-select `verdict` with `options`, or a `comment`. `limit=<n>` keeps the newest n. Each card's video: `POST /api/agent/videos` with `{"question": {"item", "header", "question", "multiSelect", "options": [{"label", "description", "preview"?}], "context", "project", "index", "of"}}` |
 | `doomscroll.mjs report on\|off\|status`, `report --hook` | Private (on by default) heartbeats through `POST /api/agent/sessions/heartbeat` `{"sid", "event", "status", "client": "claude-code", "cwdName"?, "branch"?, "host"?, "title"?}` (answers `{"stack"}`), and designated completion cards through `POST /api/agent/items` (`ext:claude-completion/<hash>-<turn>-<hash>`, `request: true`) |
 | `X-DoomScroll-Session: <sha256 of the session id>` on any call | The card the call posts (item, video, PR video) joins that session's stack; the session counts as live for an hour |
 | `POST /api/agent/sessions/name` `{"title"}` | Titles the calling session's stack (needs `X-DoomScroll-Session`); `doomscroll.mjs session name` sends it |

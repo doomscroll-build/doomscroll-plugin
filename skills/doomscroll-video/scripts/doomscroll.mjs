@@ -60,11 +60,12 @@ const HELP = `Usage:
   doomscroll.mjs report on | off | status   Private lifecycle, tool outcomes and designated completion summaries (on by default)
   doomscroll.mjs gh                            Let DoomScroll.build read your PRs with your GitHub CLI sign-in (ask the user first)
   doomscroll.mjs auto on|off|status          Automatic PR videos and video offers in Claude Code (the plugin's hooks; default on)
-  doomscroll.mjs ask on [--wait <s>]|off|status   Send Claude Code's multiple-choice questions to your DoomScroll.build feed
-                                               (the plugin's AskUserQuestion hook; default off). Claude waits up to --wait
-                                               seconds (default 570, at most 590) for your answer there, then asks in the
-                                               terminal as usual. DOOMSCROLL_ASK_WAIT overrides the wait
-  doomscroll.mjs watermark <video> [--out <file.mp4>] [--jingle <audio> --jingle-start <s>] [--threads <n>]   Brand any video: DoomScroll.build mark at the bottom right + a short outro (needs ffmpeg)
+  doomscroll.mjs ask on [--wait <s>] [--video on|off]|off|status   Send Claude Code's multiple-choice questions to your DoomScroll.build
+                                               feed (the plugin's AskUserQuestion hook; default off). Each question also gets a narrated
+                                               video on its card (1 credit; --video off for none). Claude waits up to --wait seconds
+                                               (default 1800 with videos, 570 without, at most 1800) for your answer there, then asks in
+                                               the terminal as usual. DOOMSCROLL_ASK_WAIT overrides the wait
+  doomscroll.mjs watermark <video> [--out <file.mp4>] [--jingle <audio> --jingle-start <s>] [--threads <n>] [--no-outro]   Brand any video: DoomScroll.build mark at the bottom right + a short outro (--no-outro: mark only, so the video's own last frame stays last; needs ffmpeg)
 
 Options:
   --theme classic                 Video style (classic is the only one)
@@ -139,6 +140,7 @@ function parseArgs(argv) {
     else if (arg === '--hook') args.hook = true
     else if (arg === '--settle') args.settle = true
     else if (arg === '--dry-run') args.dryRun = true
+    else if (arg === '--no-outro') args.noOutro = true
     else if (arg.startsWith('--')) {
       const key = arg.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase())
       const value = argv[++i]
@@ -446,8 +448,11 @@ const BRAND_TAG = 'Made with DoomScroll'
 const OUTRO_SECONDS = 1.6
 const ASSETS = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets')
 
-/** A small DoomScroll mark at the bottom right, then a TikTok-style outro: the logo pops in on black, the name fades up under it and the jingle plays. */
-function watermark(input, output, jingle, jingleStart, threads) {
+/**
+ * A small DoomScroll mark at the bottom right, then a TikTok-style outro: the logo pops in on black, the name fades up under it and the jingle plays.
+ * `outro: false` keeps only the mark, for a video whose last frame is meant to stay on screen (a question video's answer card).
+ */
+function watermark(input, output, jingle, jingleStart, threads, outro = true) {
   if (!input || !existsSync(input)) fail('watermark needs a video file')
   if (threads !== undefined && !/^[1-9]\d?$/.test(threads)) fail('--threads must be a whole number from 1 to 99')
   const out = resolve(output || input.replace(/(\.[^./]+)?$/, '-doomscroll.mp4'))
@@ -465,15 +470,17 @@ function watermark(input, output, jingle, jingleStart, threads) {
   }
   // Another sound for the outro (any audio file; only its first outro-length seconds from --jingle-start play, faded out).
   if (jingle && !existsSync(jingle)) fail(`jingle ${jingle} not found`)
-  const W = video.width, H = video.height, D = Number(probe.format.duration), O = OUTRO_SECONDS
+  const W = video.width, H = video.height, D = Number(probe.format.duration), O = outro ? OUTRO_SECONDS : 0
   const unit = Math.min(W, H) / 1080, markWidth = Math.round(330 * unit), markY = Math.round(H * 0.42)
   // Pops past full size, then settles: 0 → 1.15 by 0.25 s, back to 1 by 0.4 s.
   const bounce = 'if(lt(t,0.25),t/0.25*1.15,if(lt(t,0.4),1.15-(t-0.25),1))'
   const hasAudio = probe.streams.some(stream => stream.codec_type === 'audio')
-  const graph = [
+  const mark = [
     `[0:v]tpad=stop_duration=${O}:color=black,setsar=1[base]`,
     `[1:v]scale=${Math.round(W * 0.15 / 2) * 2}:-2,format=rgba,colorchannelmixer=aa=0.55[wm]`,
-    `[base][wm]overlay=x=W-w-${Math.round(W * 0.1)}:y=H-h-${Math.round(H * 0.035)}:enable='lt(t,${D})'[v1]`,
+    `[base][wm]overlay=x=W-w-${Math.round(W * 0.1)}:y=H-h-${Math.round(H * 0.035)}:enable='lt(t,${D})'${outro ? '[v1]' : ':shortest=1,format=yuv420p[v]'}`,
+  ]
+  const outroGraph = [
     `[2:v]format=rgba,scale=w='max(2,trunc(${markWidth}*(${bounce})/2)*2)':h=-2:eval=frame,setpts=PTS-STARTPTS+${D}/TB[mark]`,
     `[v1][mark]overlay=x=(W-w)/2:y=${markY}-h/2:enable='gte(t,${D})':eof_action=pass[v2]`,
     `[3:v]format=rgba,scale=${Math.round(560 * unit / 2) * 2}:-2,fade=in:st=0.35:d=0.3:alpha=1,setpts=PTS-STARTPTS+${D}/TB[name]`,
@@ -481,11 +488,17 @@ function watermark(input, output, jingle, jingleStart, threads) {
     // The jingle starts with the outro; the video's own audio (if any) is padded with silence under it.
     `[4:a]atrim=0:${O},afade=t=out:st=${O - 0.3}:d=0.3,aresample=48000,aformat=channel_layouts=stereo,adelay=delays=${Math.round(D * 1000)}:all=1,volume=0.45[jingle]`,
     hasAudio ? `[0:a]aresample=48000,aformat=channel_layouts=stereo,apad=pad_dur=${O}[voice];[voice][jingle]amix=inputs=2:duration=first:normalize=0[mix]` : `[jingle]apad=whole_dur=${D + O}[mix]`,
+  ]
+  const noOutroAudio = [hasAudio ? '[0:a]aresample=48000,aformat=channel_layouts=stereo[mix]' : `anullsrc=r=48000:cl=stereo,atrim=0:${D}[mix]`]
+  const graph = [
+    ...mark,
+    ...(outro ? outroGraph : noOutroAudio),
     // Loud but not squished (owner 2026-12-04): gentle loudnorm, +3 dB, a look-ahead peak limiter. Safe on an already mastered mix. Same chain as renderer LOUDNORM.
     `[mix]loudnorm=I=-11:TP=-1.5:LRA=11,volume=3dB,alimiter=limit=0.84:attack=5:release=100:level=false,aresample=48000,aformat=channel_layouts=stereo[a]`,
   ].join(';')
   const image = name => ['-loop', '1', '-framerate', '30', '-t', String(O), '-i', join(ASSETS, name)]
-  run(ffmpeg, ['-v', 'error', '-y', '-threads', threads ?? '2', '-i', input, '-loop', '1', '-framerate', '30', '-t', String(D), '-i', join(ASSETS, 'watermark.png'), ...image('mark.png'), ...image('outro-text.png'), ...(jingle ? ['-ss', String(Number(jingleStart) || 0)] : []), '-i', jingle || join(ASSETS, 'jingle.m4a'),
+  const outroInputs = outro ? [...image('mark.png'), ...image('outro-text.png'), ...(jingle ? ['-ss', String(Number(jingleStart) || 0)] : []), '-i', jingle || join(ASSETS, 'jingle.m4a')] : []
+  run(ffmpeg, ['-v', 'error', '-y', '-threads', threads ?? '2', '-i', input, '-loop', '1', '-framerate', '30', '-t', String(D), '-i', join(ASSETS, 'watermark.png'), ...outroInputs,
     '-filter_complex', graph, '-map', '[v]', '-map', '[a]', '-c:a', 'aac', '-b:a', '160k',
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', ...(threads ? ['-threads', threads] : []), '-movflags', '+faststart', '-metadata', `comment=${BRAND_TAG}`, out])
   return out
@@ -750,19 +763,22 @@ async function uploadBlob(endpoint, path, size, part) {
  * in time prints nothing, closes the cards as "Moved to the terminal", and Claude asks in the terminal as usual. The hook reads
  * only its own cards, so only answers it actually waits on count as delivered, and it records what it returned to Claude.
  * The PostToolUse hook (`ask --settle`) then closes each card with what Claude really got; PostToolUseFailure (a declined or
- * interrupted ask) closes them as "Cancelled". Only the question, its header, option labels and descriptions and the folder's
- * name are sent.
+ * interrupted ask) closes them as "Cancelled". Only the question, its header, option labels, descriptions and previews, the folder's
+ * name and, for the question video, Claude's last message before asking (read from the transcript, bounded) are sent.
+ * Question videos (on with `ask on` unless `--video off`): each card also asks for a narrated video of the question, fire-and-forget,
+ * so an answer never waits for it; the video lands on the same card when it is ready (one credit each; none = the card alone).
+ * With videos on Claude waits up to 30 minutes (a video takes 10–17), so hooks.json's timeout is `hookMs` / 1000.
  */
-const ASK = { project: 'claude-ask', wait: 570, maxWait: 590, pollMs: 2000, probeMs: 3000, max: 4, hookMs: 600_000, reserveMs: 10_000, settleMs: 9_000 }
+const ASK = { project: 'claude-ask', wait: 570, videoWait: 1800, maxWait: 1800, pollMs: 2000, probeMs: 3000, max: 4, hookMs: 1_830_000, reserveMs: 10_000, settleMs: 9_000, context: 4000, tail: 2 * 1024 * 1024 }
 const ASK_NOTE = { moved: 'Moved to the terminal', got: '✓ Claude got it', terminal: 'Answered in terminal', ended: 'Session ended', cancelled: 'Cancelled' }
 const REDO_TEXT = 'Redo requested: please make a new version that addresses my comments.'
 const scope = createHash('sha256').update(`${origin}\0${key || ''}`).digest('hex')
 const ASK_STATE = join(CONFIG, 'ask', scope)
 const readSettings = () => { try { return JSON.parse(readFileSync(SETTINGS, 'utf8')) } catch { return {} } }
-const askWait = seconds => Math.min(Math.max(Math.floor(Number(seconds)) || ASK.wait, 1), ASK.maxWait)
+const askWait = (seconds, fallback = ASK.wait) => Math.min(Math.max(Math.floor(Number(seconds)) || fallback, 1), ASK.maxWait)
 function askSettings() {
-  const ask = readSettings().ask ?? {}
-  return { on: ask.on === true, wait: askWait(process.env.DOOMSCROLL_ASK_WAIT || ask.wait || ASK.wait) }
+  const ask = readSettings().ask ?? {}, video = ask.video !== false
+  return { on: ask.on === true, video, wait: askWait(process.env.DOOMSCROLL_ASK_WAIT || ask.wait, video ? ASK.videoWait : ASK.wait) }
 }
 /** One quiet API call for the hooks: the data, or undefined on any failure (a hook must never fail Claude's tool call). A deadline means one attempt; none left means no call. */
 async function quiet(path, body, deadline, extra = {}) {
@@ -788,6 +804,49 @@ function askCard(input, q, i) {
     request: true,
     choices: { multi: !!q.multiSelect, options: options.map((o, n) => ({ id: `o${n + 1}`, label: String(o.label).slice(0, 80), tone: 'accept' })) },
   }
+}
+/**
+ * Claude's own words just before this question, for its video: the assistant text of the current turn up to this tool call (read
+ * from the end of the transcript), never tool input or output and never an earlier turn; the newest ASK.context characters.
+ */
+function askContext(input) {
+  const path = input?.transcript_path
+  if (typeof path !== 'string' || !path) return ''
+  let lines
+  try {
+    const fd = openSync(path, 'r')
+    try {
+      const size = fstatSync(fd).size, from = Math.max(0, size - ASK.tail), bytes = Buffer.alloc(size - from)
+      readSync(fd, bytes, 0, bytes.length, from)
+      lines = bytes.toString('utf8').split('\n')
+    } finally { closeSync(fd) }
+  } catch { return '' }
+  const entries = lines.flatMap(line => { try { return [JSON.parse(line)] } catch { return [] } })
+  const blocks = entry => Array.isArray(entry?.message?.content) ? entry.message.content : []
+  const asking = entries.findLastIndex(entry => entry?.type === 'assistant' && blocks(entry).some(block => block?.type === 'tool_use' && block.id === input.tool_use_id))
+  const parts = []
+  for (let i = asking < 0 ? entries.length - 1 : asking, total = 0; i >= 0 && total < ASK.context; i--) {
+    const entry = entries[i]
+    if (entry?.isSidechain) continue
+    // A tool's result is skipped (never sent); any other user entry is the prompt that started this turn.
+    if (entry?.type === 'user') { if (blocks(entry).length && blocks(entry).every(block => block?.type === 'tool_result')) continue; break }
+    if (entry?.type !== 'assistant') continue
+    const texts = blocks(entry).filter(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim()).map(block => block.text.trim())
+    parts.unshift(...texts)
+    total += texts.reduce((sum, text) => sum + text.length, 0)
+  }
+  const text = parts.join('\n\n')
+  return text.length > ASK.context ? text.slice(-ASK.context) : text
+}
+/** Asks for a card's narrated video; the hook never waits on its answer, and any refusal (no credit, no video server) is silence. */
+function askVideo(input, q, i, count, card, context, deadline) {
+  return quiet('/videos', {
+    question: {
+      item: card.id, header: String(q.header ?? '').slice(0, 200), question: String(q.question ?? '').slice(0, 2000), multiSelect: !!q.multiSelect,
+      options: (q.options ?? []).slice(0, 10).map(o => ({ label: String(o.label).slice(0, 200), description: String(o.description ?? '').slice(0, 1000), ...(o.preview ? { preview: String(o.preview).slice(0, 4000) } : {}) })),
+      context, project: basename(String(input.cwd ?? '')).slice(0, 100), index: i + 1, of: count,
+    },
+  }, deadline)
 }
 /** The user's newest answer among a card's responses: a label, labels joined with ", ", free text, or null once cleared. */
 function answerOf(responses, q) {
@@ -815,7 +874,7 @@ async function askSweep(input, within) {
   try { for (const name of readdirSync(ASK_STATE)) if (statSync(join(ASK_STATE, name)).mtimeMs < cutoff) rmSync(join(ASK_STATE, name), { force: true }) } catch { /* no state yet */ }
 }
 async function askHook() {
-  const start = Date.now(), { on, wait } = askSettings()
+  const start = Date.now(), { on, wait, video } = askSettings()
   if (!on || !key) return
   const input = stdinJson(), questions = input?.tool_input?.questions
   if (!Array.isArray(questions) || !questions.length || questions.length > ASK.max) return
@@ -829,6 +888,9 @@ async function askHook() {
     cards.push({ id: posted.itemId, revision: posted.revision, q })
   }
   if (!cards.length) return
+  // Started, never awaited before the answer: the video request runs beside the poll and is only settled before the hook exits.
+  const context = video && cards.length === questions.length ? askContext(input) : ''
+  const videos = video && cards.length === questions.length ? Promise.allSettled(cards.map((card, i) => askVideo(input, card.q, i, cards.length, card, context, within('write')))) : Promise.resolve()
   const save = extra => {
     mkdirSync(ASK_STATE, { recursive: true, mode: 0o700 })
     writeFileSync(askStateFile(input), JSON.stringify({ cards: cards.map(({ id, revision, q }) => ({ id, revision, question: q.question, options: (q.options ?? []).map(o => ({ label: o.label })) })), ...extra }))
@@ -852,9 +914,11 @@ async function askHook() {
     save({ returned: Object.fromEntries(cards.map(card => [card.id, answers.get(card)])) })
     const output = { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { ...input.tool_input, answers: Object.fromEntries(cards.map(card => [card.q.question, answers.get(card)])) } }
     process.stdout.write(`${JSON.stringify({ hookSpecificOutput: output })}\n`)
+    await videos
     return
   }
   await close(ASK_NOTE.moved)
+  await videos
 }
 /** Closes each card with what Claude really got: the phone answer the hook returned, the terminal answer, or Cancelled. */
 async function askSettle() {
@@ -903,7 +967,7 @@ else if (command === 'login') await login()
 else if (command === 'logout') { try { const all = JSON.parse(readFileSync(CREDENTIALS, 'utf8')); delete all[origin]; Object.keys(all).length ? writeFileSync(CREDENTIALS, JSON.stringify(all, null, 2), { mode: 0o600 }) : rmSync(CREDENTIALS) } catch { /* nothing saved */ } process.stdout.write(`${JSON.stringify({ signedOut: true })}\n`) }
 else if (command === 'speak') await speak(target, args)
 else if (command === 'transcribe') await transcribe(target, args)
-else if (command === 'watermark') process.stdout.write(`${JSON.stringify({ watermarked: watermark(target, args.out, args.jingle ?? process.env.DOOMSCROLL_JINGLE, args.jingleStart ?? process.env.DOOMSCROLL_JINGLE_START, args.threads ?? (process.env.FFMPEG_THREADS || undefined)) })}\n`)
+else if (command === 'watermark') process.stdout.write(`${JSON.stringify({ watermarked: watermark(target, args.out, args.jingle ?? process.env.DOOMSCROLL_JINGLE, args.jingleStart ?? process.env.DOOMSCROLL_JINGLE_START, args.threads ?? (process.env.FFMPEG_THREADS || undefined), !args.noOutro) })}\n`)
 else if (command === 'auto') {
   let settings = {}
   try { settings = JSON.parse(readFileSync(SETTINGS, 'utf8')) } catch { /* defaults */ }
@@ -920,7 +984,8 @@ else if (command === 'ask') {
   else {
     const settings = readSettings()
     if (target === 'on' || target === 'off') {
-      settings.ask = { ...(settings.ask ?? {}), on: target === 'on', ...(args.wait !== undefined ? { wait: askWait(args.wait) } : {}) }
+      if (args.video !== undefined && args.video !== 'on' && args.video !== 'off') fail('--video takes on or off')
+      settings.ask = { ...(settings.ask ?? {}), on: target === 'on', ...(args.wait !== undefined ? { wait: askWait(args.wait) } : {}), ...(args.video !== undefined ? { video: args.video === 'on' } : {}) }
       mkdirSync(CONFIG, { recursive: true, mode: 0o700 })
       writeFileSync(SETTINGS, JSON.stringify(settings, null, 2))
     } else if (target && target !== 'status') fail('ask takes on, off or status')
