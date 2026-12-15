@@ -42,10 +42,11 @@ const HELP = `Usage:
                                                content replaces the card only with a newer at; request defaults to true (false = FYI).
                                                Every line is checked before anything is sent. Prints one line per item:
                                                {"key","id","revision","status":"stored"|"unchanged","state","watchUrl"}
-  doomscroll.mjs stack <PR URL | owner/repo#n | local:<video id> | item:<item id or key>>... [--title <text>]
+  doomscroll.mjs stack <PR URL | owner/repo#n | local:<video id> | item:<item id or key>>... [--title <text>] [--overview <job id>] [--stack <stack id>]
                                                Saves these cards as a stack on DoomScroll.build, in this order (related PRs from any
-                                               account, dependent PRs base first); the same --title adds to that stack. Prints
-                                               {"id","title","count","url"}. Each viewer sees what their own accounts can open
+                                               account, dependent PRs base first); the same --title adds to that stack. --overview makes
+                                               it one feature: that private local-change video explains every PR (PRs only, at least two);
+                                               --stack adds to one or replaces its overview. Prints {"id","title","count","url"}.
   doomscroll.mjs stack backfill [--dry-run] [--root <dir>]...   Group your past Claude Code sessions' cards into their session
                                                stacks, from this machine's transcripts (sends only session digests, 80-character
                                                titles, folder and branch names, times and card links); safe to rerun
@@ -1014,7 +1015,8 @@ else if (command === 'stack' && target === 'backfill') {
 else if (command === 'stack') {
   const items = args._.slice(1).map(stackItem)
   if (!items.length) fail('stack needs the cards in review order: doomscroll.mjs stack acme/api#12 acme/api#13 --title "Auth rollout"')
-  const stack = await call('/api/agent/stacks', { items, ...(args.title ? { title: args.title } : {}) })
+  if (args.overview && items.some(item => !item.pr)) fail('a feature stack (--overview) holds pull requests only, not local: or item: cards')
+  const stack = await call('/api/agent/stacks', { items, ...(args.title ? { title: args.title } : {}), ...(args.overview ? { overviewId: args.overview } : {}), ...(args.stack ? { stack: args.stack } : {}) })
   log(`open it on ${new URL(stack.url).host}: ${stack.url}`)
   process.stdout.write(`${JSON.stringify(stack)}\n`)
 }

@@ -17,11 +17,23 @@ You are the one who knows the code. DoomScroll.build is the one that makes video
 Nothing is rendered on this machine. The script is a thin client (`scripts/doomscroll.mjs`, Node 18+, no dependencies).
 Never build the video yourself (no Remotion, ffmpeg slideshows or TTS scripts): DoomScroll.build makes it.
 
-**If the doomscroll MCP tools are available** (`create_video`, `get_video`, `set_video_sharing`, `account`), use them instead of the script:
+**If the doomscroll MCP tools are available** (`create_video`, `create_review_stack`, `get_video`, `set_video_sharing`, `account`), use them instead of the script:
 the client already signed in, `create_video` takes the same `pr` or `change` plus `language`, `notes` and optional `shareable`, and
 `create_video` answers at once with `links` (where the video will be: `watchUrl`, `appUrl`, `previewUrl`, `shareUrl`), so you can hand them on
 and carry on; `get_video` adds the MP4 download when it is done. Everything else
 below (ask once, investigate, write the notes, put it in the PR) is the same.
+
+**One feature across PRs?** Group related PRs across repos yourself, dependencies first. Skip the single-PR submission steps below for this feature.
+
+1. Read each PR against its own base. Combine incremental patches once in `feature.diff`, qualifying paths with owner/repo in the diff headers. Explain the outcome, dependency order, before/after flow, risks and one review decision in the notes. Include real before/after screens for UI changes.
+2. Make **one** private overview with `create_video({change:{title,description,diff,repo:'feature'},notes,shareable:false})` or the CLI below. Stay within 600,000 diff characters, 300 files, a 9 MB request and four screens of at most 1.5 MB each. Trim generated noise first and name omissions in the notes. If a PR cannot be represented, say so instead of dropping it.
+3. Attach the returned `video.id` (CLI: `id`) immediately with `create_review_stack({title,overviewId:video.id,items:[{pr:{owner,repo,number}},…]})` or `stack --overview`. Give the reviewer the stack URL. If attachment fails, retry the stack write with the same ID, not another render.
+4. To add PRs or replace the overview, pass `stack` (CLI `--stack`) with the saved stack ID and the updated `overviewId`. Membership is append-only (at least two PRs, 50 per call, 200 total). An ordinary mixed collection still uses a plain stack.
+
+```sh
+node ${CLAUDE_SKILL_DIR}/scripts/doomscroll.mjs local --diff-file feature.diff --title "Passkey checkout" --repo feature --notes doomscroll-notes.json --private --no-wait
+node ${CLAUDE_SKILL_DIR}/scripts/doomscroll.mjs stack acme/api#12 org/web#34 --title "Passkey checkout" --overview "<video-id>"
+```
 
 **A feature or "how X works" instead of a PR?** DoomScroll.build explains changes, so find the change that built it: the PR
 (`gh pr list --search <topic> --state merged`) or the commits (`git log --oneline -- <path>`), and send that PR, or
@@ -51,7 +63,7 @@ out thin or wrong.
 
 ## When to reach for it without being asked
 
-- **Right after you open or push a PR** (`gh pr create`, `git push` to a branch with an open PR): write the notes (and
+- **Right after you open or push a standalone PR** (`gh pr create`, `git push` to a branch with an open PR): write the notes (and
   screenshots for a UI change), then run `bash ${CLAUDE_SKILL_DIR}/scripts/pr-video.sh --auto --notes doomscroll-notes.json
   [--screen img=caption]...` (default language, classic skin). It finds the branch's PR, submits it, posts one PR comment
   with the user's own `gh` (see "Put it in the PR") and prints the watch link, without waiting for the render. Always send
