@@ -546,6 +546,11 @@ function commentOnPr({ owner, repo, number }, video) {
   const body = `${COMMENT_MARKER}\n### 🎬 DoomScroll.build video of this PR\n\n[![DoomScroll.build video: it plays here when it is ready](${previewUrl})](${watchUrl})\n\n**[▶ Watch on ${host}](${watchUrl})**${shared}, a short narrated walkthrough of this pull request.\n\n<sub>🎬 10x your reviews! Watch your PRs as videos on [${host}](${origin}/)</sub>\n`
   const gh = (ghArgs, input) => execFileSync('gh', ghArgs, { input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim()
   try {
+    // Draft PRs get no DoomScroll.build video posts; the video stays on DoomScroll.build until the PR is ready for review.
+    if (gh(['api', `repos/${owner}/${repo}/pulls/${number}`, '--jq', '.draft']) === 'true') {
+      log('the PR is a draft, so no comment was posted; the video stays on DoomScroll.build')
+      return { comment: 'skipped', commentReason: 'the PR is a draft' }
+    }
     const me = gh(['api', 'user', '--jq', '.login'])
     const mine = gh(['api', '--paginate', `repos/${owner}/${repo}/issues/${number}/comments`, '--jq', `.[] | select(.user.login == "${me}" and (.body | contains("${COMMENT_MARKER}"))) | .id`]).split('\n').filter(Boolean)
     if (mine.length) return { comment: gh(['api', '-X', 'PATCH', `repos/${owner}/${repo}/issues/comments/${mine.at(-1)}`, '--input', '-', '--jq', '.html_url'], JSON.stringify({ body })), commentEdited: true }
