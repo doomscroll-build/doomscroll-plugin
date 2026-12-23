@@ -37,10 +37,9 @@ When you ask for a video yourself, the agent shows its page link right away. Whe
 `node <skill>/scripts/doomscroll.mjs ask on` sends each multiple-choice question Claude Code asks you (AskUserQuestion) to your
 DoomScroll.build feed as a card: tap an option, pick several and Send, type your own answer, or Decide for me. Each card also
 gets a short narrated video of the question (1 credit; `ask on --video off` for none), which ends on the options; your answer
-never waits for it. Claude waits for your answer (up to 30 minutes with videos, 570 s without; `ask on --wait <seconds>`, at
-most 1800), and the card shows where your answer got to: Sent → Claude has it → Claude continued.
-No answer in time, signed out or offline: the question opens in the terminal as usual and the card says so. The terminal is
-locked while Claude waits. Only the question, its options (with previews), the folder's name and, for the video, Claude's last
+never waits for it. The question also opens in your terminal right away, and the first answer wins, there or on
+your phone. The card takes answers for up to 30 minutes with videos, 570 s without (`ask on --wait <seconds>`, at most 1800), and shows where your answer got to: Sent → Claude has it → Claude continued.
+After that, signed out or offline, the terminal menu simply stays open. Nothing ever blocks the terminal. Only the question, its options (with previews), the folder's name and, for the video, Claude's last
 message before asking are sent. `ask off` turns it off (the default).
 
 ### Private session reporting (on by default)

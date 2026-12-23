@@ -6,7 +6,7 @@
 import { clientHeaders } from './release.mjs'
 import { digest, reportHook, reportingSettings } from './reporting.mjs'
 import { scanTranscripts, transcriptRoots } from './backfill.mjs'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { chmodSync, closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
@@ -763,9 +763,9 @@ async function uploadBlob(endpoint, path, size, part) {
 }
 
 /**
- * Claude Code's AskUserQuestion on DoomScroll.build (opt-in: `ask on`). The PreToolUse hook (`ask --hook`) posts one card per
- * question with the question's options as its answer choices, waits for the user's answer on DoomScroll.build, and hands
- * Claude the answers so the terminal dialog never opens. Anything off (not opted in, not signed in, unreachable) or no answer
+ * Claude Code's AskUserQuestion on DoomScroll.build (opt-in: `ask on`). The PermissionRequest hook (`ask --hook`) posts one card per
+ * question with the question's options as its answer choices. Claude Code runs that event beside its open terminal menu, so nothing
+ * waits: the first answer wins, there or on DoomScroll.build (never PreToolUse, which held the menu back for up to 30 minutes). Anything off (not opted in, not signed in, unreachable) or no answer
  * in time prints nothing, closes the cards as "Moved to the terminal", and Claude asks in the terminal as usual. The hook reads
  * only its own cards, so only answers it actually waits on count as delivered, and it records what it returned to Claude.
  * The PostToolUse hook (`ask --settle`) then closes each card with what Claude really got; PostToolUseFailure (a declined or
@@ -799,8 +799,9 @@ const budget = until => (purpose, by = until) => Math.min(DEADLINES[purpose], by
 const stdinJson = () => { try { return JSON.parse(readFileSync(0, 'utf8')) } catch { return undefined } }
 const folderTag = cwd => basename(String(cwd ?? '')).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 100)
 const askPrefix = input => `ext:${ASK.project}/${input.session_id || 'session'}-`
-const askKey = (input, i) => `${askPrefix(input)}${input.tool_use_id || 'tool'}-${i}`
-const askStateFile = input => join(ASK_STATE, `${createHash('sha256').update(`${input.session_id || ''}\0${input.tool_use_id || ''}`).digest('hex')}.json`)
+const askKey = (input, i) => `${askPrefix(input)}${input.ask}-${i}`
+// PermissionRequest carries no tool_use_id, so the questions themselves tie an ask to its PostToolUse.
+const askStateFile = input => join(ASK_STATE, `${createHash('sha256').update(`${input.session_id || ''}\0${JSON.stringify(input.tool_input?.questions)}`).digest('hex')}.json`)
 const askDone = (card, text, deadline) => quiet(`/items/${card.id}/responses`, { kind: 'done', revision: card.revision, ...(text ? { text } : {}) }, deadline)
 function askCard(input, q, i) {
   const options = q.options ?? []
@@ -871,7 +872,7 @@ function answerOf(responses, q) {
  */
 async function askSweep(input, within) {
   const listed = await quiet(`/items?project=${ASK.project}`, undefined, within('read'))
-  const session = askPrefix(input), current = `${session}${input.tool_use_id || 'tool'}-`, cutoff = Date.now() - (ASK.maxWait + 60) * 1000
+  const session = askPrefix(input), current = `${session}${input.ask}-`, cutoff = Date.now() - (ASK.maxWait + 60) * 1000
   for (const item of listed?.items ?? []) {
     if (item.done || item.attention !== 'you' || item.key.startsWith(current)) continue
     const ours = item.key.startsWith(session)
@@ -884,33 +885,40 @@ async function askHook() {
   if (!on || !key) return
   const input = stdinJson(), questions = input?.tool_input?.questions
   if (!Array.isArray(questions) || !questions.length || questions.length > ASK.max) return
+  input.ask = input.tool_use_id || randomUUID()
   const stop = start + Math.min(wait * 1000, ASK.hookMs - ASK.reserveMs), end = start + ASK.hookMs - 1000, within = budget(stop)
   if (!await quiet('/me', undefined, Math.min(ASK.probeMs, within('read')))) return
+  const cards = [], file = askStateFile(input)
+  const save = extra => {
+    mkdirSync(ASK_STATE, { recursive: true, mode: 0o700 })
+    writeFileSync(file, JSON.stringify({ ask: input.ask, cards: cards.map(({ id, revision, q }) => ({ id, revision, question: q.question, options: (q.options ?? []).map(o => ({ label: o.label })) })), ...extra }))
+  }
+  // `ask --settle` removes the state once Claude has its answer: gone means the terminal answered first.
+  const open = () => { try { return JSON.parse(readFileSync(file, 'utf8')).ask === input.ask } catch { return false } }
+  save({})
   await askSweep(input, within)
-  const cards = []
   for (const [i, q] of questions.entries()) {
     const posted = await quiet('/items', askCard(input, q, i), within('write'))
     if (!posted) break
     cards.push({ id: posted.itemId, revision: posted.revision, q })
   }
-  if (!cards.length) return
+  if (!cards.length) { rmSync(file, { force: true }); return }
+  // Answered while the cards were being posted: settle did not know them yet.
+  if (!open()) { for (const card of cards) await askDone(card, ASK_NOTE.terminal, within('write', end)); return }
   // Started, never awaited before the answer: the video request runs beside the poll and is only settled before the hook exits.
   const context = video && cards.length === questions.length ? askContext(input) : ''
   const videos = video && cards.length === questions.length ? Promise.allSettled(cards.map((card, i) => askVideo(input, card.q, i, cards.length, card, context, within('write')))) : Promise.resolve()
-  const save = extra => {
-    mkdirSync(ASK_STATE, { recursive: true, mode: 0o700 })
-    writeFileSync(askStateFile(input), JSON.stringify({ cards: cards.map(({ id, revision, q }) => ({ id, revision, question: q.question, options: (q.options ?? []).map(o => ({ label: o.label })) })), ...extra }))
-  }
   save({})
   let settled = false
   const close = async text => { settled = true; for (const card of cards) await askDone(card, text, within('write', end)) }
-  const interrupted = () => { if (settled) process.exit(0); void close(ASK_NOTE.cancelled).finally(() => process.exit(0)) }
+  const interrupted = () => { if (settled || !open()) process.exit(0); void close(ASK_NOTE.cancelled).finally(() => process.exit(0)) }
   process.once('SIGTERM', interrupted); process.once('SIGINT', interrupted)
   const answers = new Map()
   const take = (card, responses) => { const answer = answerOf(responses.filter(r => r.itemId === card.id && r.revision === card.revision), card.q); if (answer === null) answers.delete(card); else if (answer !== undefined) answers.set(card, answer) }
   const ids = cards.map(card => card.id).join(',')
   while (cards.length === questions.length) {
     const read = await quiet(`/responses?items=${ids}`, undefined, within('read'))
+    if (!open()) { await videos; return }
     if (read) for (const card of cards) take(card, read.responses)
     if (answers.size === cards.length || stop - Date.now() < ASK.pollMs) break
     await sleep(ASK.pollMs)
@@ -918,7 +926,7 @@ async function askHook() {
   if (cards.length === questions.length && answers.size === cards.length) {
     settled = true
     save({ returned: Object.fromEntries(cards.map(card => [card.id, answers.get(card)])) })
-    const output = { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { ...input.tool_input, answers: Object.fromEntries(cards.map(card => [card.q.question, answers.get(card)])) } }
+    const output = { hookEventName: 'PermissionRequest', decision: { behavior: 'allow', updatedInput: { ...input.tool_input, answers: Object.fromEntries(cards.map(card => [card.q.question, answers.get(card)])) } } }
     process.stdout.write(`${JSON.stringify({ hookSpecificOutput: output })}\n`)
     await videos
     return
@@ -937,7 +945,7 @@ async function askSettle() {
   const given = input.tool_input?.answers ?? input.tool_response?.answers ?? {}
   for (const card of state.cards ?? []) {
     if (failed) { await askDone(card, ASK_NOTE.cancelled, within('write')); continue }
-    const sent = returned[card.id]
+    const mine = given[card.question], sent = mine && mine !== returned[card.id] ? undefined : returned[card.id]
     const read = sent === undefined ? undefined : await quiet(`/items/${card.id}`, undefined, within('read'))
     if (read && answerOf(read.item.responses.filter(r => r.revision === card.revision), card) === sent) {
       await quiet(`/items/${card.id}/responses`, { kind: 'comment', revision: card.revision, text: ASK_NOTE.got }, within('write'))
