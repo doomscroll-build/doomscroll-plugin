@@ -127,6 +127,7 @@ answers:
   answer, leave `--language` off and DoomScroll.build uses the user's own setting (English by default). If the user writes
   to you in another language, suggest that one.
 - **Sharing**: local-change videos default to an unguessable public MP4 link; PR videos default private. Use `--private` / `shareable: false` for confidential local work, or `--shareable` / `shareable: true` only when the user explicitly wants a public-by-link MP4. Posting a hosted link in the PR does not require public MP4 sharing. Sharing can be changed later without rerendering.
+- **Questions**, only when the user brings them up: `--quiz` / `--no-quiz` are multiple-choice cards in the app after the video, `--retention` / `--no-retention` 2–3 open questions the voice asks at its end. Each is independent. Left out, a change has both and a topic or study pack has neither. `--style manim` cannot ask aloud, so never combine it with `--retention`.
 - **Who will watch it** (reviewers on the team, a manager, new joiners), if it changes the depth.
 - Tell them once that the PR or diff and your notes go to DoomScroll.build and its AI providers, and ask whether any of it
   is confidential. Never send changes the user has said are confidential.
@@ -271,12 +272,13 @@ node ${CLAUDE_SKILL_DIR}/scripts/doomscroll.mjs local --title "Cache search resu
   format: `doomscroll.mjs video "How OAuth works, for a non-developer" --title "OAuth in 60 seconds" --file notes.md
   --language en` (`--file` up to 4 attachments of 1 MB; `-` reads the text from stdin; public-by-link like `local`).
 - When the user wants to learn a topic (not one video), make a study pack: `doomscroll.mjs study "<topic, and what they
-  already know>" [--file notes.md]... [--language en]`. It plans 3–5 subtopics from the basics up, makes a short video and
+  already know>" [--file notes.md]... [--language en] [--quiz] [--retention]`. It plans 3–5 subtopics from the basics up, makes a short video and
   flashcards (question on the front, answer on the back) for each, all under one `#study-…` hashtag in their feed, and prints
   the feed link (`feedUrl`); give the user that link. About 5 credits (1 for the plan, 1 per video); `--no-wait` returns at once.
 - Other commands: `status <id>`, `download <id> --out file.mp4`, `share <id>`, `unshare <id>`, `me`. `--no-wait` submits and prints the id plus the links the video will have (`watchUrl`, `previewUrl`, `shareUrl`, live once it is done):
   use it whenever the work should not wait for the render.
 - Publication: when the user wants the video in the PR, use `--publish` or MCP `publish: true`. This works with their GitHub account without installing the GitHub App on the organization. Stealth mode must be off. Omit the flag or use `--no-publish` for a private request.
+- Placement: `--tag` (a #hashtag; it can name the user's project), `--stack "<title>"` (also puts the card in that stack) and, except for `pr`, `--feed library` (no attention asked: the card is only in All videos). Leave them out unless the user asked.
 - Sharing flags: `local` defaults public-by-link and `pr` defaults private; `--private` / `--shareable` override that request.
 - Every DoomScroll.build video comes with a small DoomScroll.build watermark and a short outro. Never remove them. To brand any other
   video the same way: `node <this skill>/scripts/doomscroll.mjs watermark <video> [--out file.mp4]` (needs ffmpeg).

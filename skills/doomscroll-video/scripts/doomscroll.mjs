@@ -23,7 +23,7 @@ const HELP = `Usage:
   doomscroll.mjs video <text|-> [--title <text>] [--file <path>]... [options]
                                                A video of anything: a topic, an explanation, notes or a document. DoomScroll.build
                                                picks the form. --file attaches material (up to 4, 1 MB each)
-  doomscroll.mjs study <topic|-> [--title <text>] [--file <path>]... [--language <id>] [--no-wait]
+  doomscroll.mjs study <topic|-> [--title <text>] [--file <path>]... [options]
                                                A study pack: a short video per subtopic (basics first) and flashcards, all
                                                tagged #study-… in your feed. About 5 credits: 1 for the plan, 1 per video
   doomscroll.mjs item follow <id>             Bind this session to future feedback on current bytes
@@ -73,7 +73,13 @@ Options:
   --language <id>                 en ar es fr de pt tr hi id ja ko zh (default: your DoomScroll.build setting, else en)
   --notes <file.json|->           Your write-up of the change: components, architecture, how it works (see SKILL.md)
   --screen <image>=<caption>      A screenshot of the UI the change touches (repeat, up to 4), e.g. --screen before.png="Before: no bell"
-  --tag <label>                   video/local only: a #hashtag on the card, found by the feed's Hashtags filter (repeat, up to 8)
+  --tag <label>                   video/local/study only: a #hashtag on the card, found by the feed's Hashtags filter (repeat, up to 8)
+  --quiz | --no-quiz              Quiz cards in the app after the video (default: on for pr/local, off for video/study)
+  --retention | --no-retention    2-3 open questions the voice asks at the end of the video (same defaults, independent of --quiz;
+                                  not with --style manim, which cannot ask aloud)
+  --style <look>                  midnight sketch-marker sketch-crayon manim (default: your DoomScroll.build setting)
+  --feed review|library           video/local/study only: My Reviews (default), or only All videos, asking for no attention
+  --stack <title|id>              Also put the card in this stack (a new title makes a new stack)
   --publish                      PR only: post progress, failures and the hosted video link
   --no-publish                   Keep the video private to DoomScroll.build (default)
   --shareable                    Enable a stable unguessable public MP4 link
@@ -131,6 +137,7 @@ function parseArgs(argv) {
     else if (arg === '--publish') args.publish = true
     else if (arg === '--no-publish') args.noPublish = true
     else if (arg === '--shareable') args.shareable = true
+    else if (/^--(no-)?(quiz|retention)$/.test(arg)) args[arg.replace(/^--(no-)?/, '')] = !arg.startsWith('--no-')
     else if (arg === '--private') args.private = true
     else if (arg === '--open') args.open = true
     else if (arg === '--no-open') args.noOpen = true
@@ -440,10 +447,14 @@ const LANGUAGES = ['en', 'ar', 'es', 'fr', 'de', 'pt', 'tr', 'hi', 'id', 'ja', '
 if (args.language && !LANGUAGES.includes(args.language)) fail(`--language must be one of ${LANGUAGES.join(' ')}`)
 if (args.publish && args.noPublish) fail('choose --publish or --no-publish, not both')
 if (args.publish && (command === 'local' || command === 'video' || command === 'study')) fail('--publish is only available for pull requests')
+if (args.feed && command === 'pr') fail('--feed works with video, local and study, not pr: the video is on the pull request\'s own card')
 if (args.auto && command !== 'pr') fail('--auto is only available for pull requests')
 if (args.comment && command !== 'pr') fail('--comment is only available for pull requests')
 if (args.shareable && args.private) fail('choose --shareable or --private, not both')
 if (args.orShareable && !args.publish) fail('--or-shareable goes with --publish')
+/** What every kind of video takes; an option left out is left to DoomScroll.build's default. */
+const createOptions = ({ tag, language, style, quiz, retention, feed, stack, shareable, private: hidden }) =>
+  ({ ...(tag.length ? { tags: tag } : {}), ...Object.fromEntries(Object.entries({ language, style, quiz, retention, feed, stack }).filter(([, value]) => value !== undefined)), ...(shareable ? { shareable: true } : hidden ? { shareable: false } : {}) })
 /** Every DoomScroll video carries this tag once branded, so branding twice is a no-op. */
 const BRAND_TAG = 'Made with DoomScroll'
 const OUTRO_SECONDS = 1.6
@@ -1069,9 +1080,8 @@ else if (command === 'download') {
   await finish(video, args)
 } else if (command === 'pr' || command === 'local' || command === 'video') {
   const notes = readNotes(args.notes), screens = readScreens(args.screen)
-  const sharing = args.shareable ? { shareable: true } : args.private ? { shareable: false } : {}
   if (args.tag.length && command === 'pr') fail('--tag works with video and local, not pr')
-  const extras = { theme, ...(args.tag.length ? { tags: args.tag } : {}), ...(args.language ? { language: args.language } : {}), ...(notes ? { notes } : {}), ...(screens.length ? { screens } : {}), ...sharing }
+  const extras = { theme, ...createOptions(args), ...(notes ? { notes } : {}), ...(screens.length ? { screens } : {}) }
   const body = command === 'pr' ? { pr: parsePr(target), ...extras, ...sessionSource(), ...(args.publish ? { publish: true } : args.noPublish ? { publish: false } : {}), ...(args.auto ? { auto: true } : {}) }
     : command === 'video' ? { prompt: promptRequest(args._.slice(1).join(' '), args), ...extras, ...sessionSource() }
       : { change: localChange(args), ...extras, ...sessionSource() }
@@ -1101,7 +1111,7 @@ else if (command === 'download') {
   else await finish(await wait(video.id, args), args, tip)
 } else if (command === 'study') {
   const study = promptRequest(args._.slice(1).join(' '), args)
-  const { pack, credits } = await call('/api/agent/study', { study, ...(args.language ? { language: args.language } : {}) })
+  const { pack, credits } = await call('/api/agent/study', { study, ...createOptions(args) })
   log(`study pack ${pack.id} #${pack.tag}: about ${pack.estimatedCredits} credits (${credits.unlimited ? 'unlimited' : `${credits.remaining} left`})`)
   log(`its videos and flashcards will be on ${host}: ${pack.links.feedUrl}`)
   const done = args.noWait ? pack : await waitStudy(pack.id, args)
