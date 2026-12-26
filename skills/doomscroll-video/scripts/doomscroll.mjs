@@ -9,9 +9,13 @@ import { scanTranscripts, transcriptRoots } from './backfill.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { chmodSync, closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import net from 'node:net'
 import { homedir, hostname } from 'node:os'
 import { basename, dirname, join, resolve, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+// Node gives each address 250 ms to connect; a normal connection from far away takes longer and failed with ETIMEDOUT.
+net.setDefaultAutoSelectFamilyAttemptTimeout?.(5000)
 
 const HELP = `Usage:
   doomscroll.mjs login                     Sign in through the browser (saves a key for this machine)
