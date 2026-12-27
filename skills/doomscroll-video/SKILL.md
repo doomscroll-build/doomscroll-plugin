@@ -192,6 +192,9 @@ Before you submit, check that nothing is left behind:
 Rules for the notes:
 
 - Facts from the code only. Mark anything inferred as `(likely)` and never invent a component.
+- Only what the change does and what that causes. Leave out what happened in this conversation: incidents along the way, who
+  saw or exposed what, what was tried or discussed, the state of one site or machine, chores around the PR. If a viewer who
+  only judges this PR would not miss it, it does not go in, `why` and `risks` included.
 - Real identifiers, written exactly as in the code. No marketing words.
 - Write the notes in English or in the video's language; DoomScroll.build translates what it shows.
 - Size limits: each text field up to 2,000–4,000 characters, 20 components, 10 flows. Long is fine; padding is not.
