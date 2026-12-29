@@ -30,8 +30,26 @@ const HELP = `Usage:
   doomscroll.mjs study <topic|-> [--title <text>] [--file <path>]... [options]
                                                A study pack: a short video per subtopic (basics first) and flashcards, all
                                                tagged #study-… in your feed. About 5 credits: 1 for the plan, 1 per video
+
+  Change something that exists: same id, same link, next version, comments kept. --base-version is the version you looked at
+  ("currentVersion" from get); when a newer one exists the change is refused and names it.
+  doomscroll.mjs update <id> --base-version <n> <what to change, in words|-> [--notes <file.json>] [--screen <image>=<caption>]...
+                                               [--diff-file <path|->] [--prompt <text>] [--file <path>]... [options]
+                                               Next version of a video (1 credit). Material you leave out is reused; --diff-file
+                                               replaces the diff, --prompt/--file the topic; a PR is read again at its newest commit
+  doomscroll.mjs item update <id> --base-version <n> <manifest.json>   Next version of a review item ({"text"}, {"url"} or files)
+
+  Anything you made, a video or a review item, by its id:
+  doomscroll.mjs list [--kind video|review] [--tag <label>]... [--project <slug>] [--archived] [--limit <n>]
+  doomscroll.mjs get <id>                     Its state: currentVersion, status and links, without the content
+  doomscroll.mjs read <id>                    Its words: a video's transcript, or a card's text or link
+  doomscroll.mjs comments <id> [--since <cursor>]   The conversation, oldest first, each comment with its version
+  doomscroll.mjs reply <id> <text>            Answer in that conversation (never approves anything)
+  doomscroll.mjs archive <id> | unarchive <id>   Take it out of the feed, or bring it back; nothing is deleted
+
+  doomscroll.mjs item create <manifest.json>  Like item post, but refused when the key exists (the message names its id and version)
   doomscroll.mjs item follow <id>             Bind this session to future feedback on current bytes
-  doomscroll.mjs item post <manifest.json>    Upload files and submit a stored review item
+  doomscroll.mjs item post <manifest.json>    Upload files and submit a stored review item (an existing key gets a new version)
   doomscroll.mjs item feedback [--project <slug>] [--since <id>] [--latest 1] [--json]   Responses after a numeric cursor; --latest 1 keeps only each reviewer's newest per item revision
   doomscroll.mjs item get <id>                Print the item as the API returns it ({"item":{revision,state,responses,...}})
   doomscroll.mjs item reply <id> <text> [--revision <sha>]   Comment on the revision you reviewed (stale = 409, no comment); default: the current one
@@ -59,8 +77,8 @@ const HELP = `Usage:
   doomscroll.mjs download <id> [--out <file.mp4>] [--gif <file.gif>]
   doomscroll.mjs video-comment <owner/repo#number | PR URL> --attachment <https://github.com/user-attachments/assets/…>
                                                Best effort: put the MP4 you uploaded to GitHub in your --comment, replacing its GIF
-  doomscroll.mjs share <id>                     Enable its public watch page (no sign-in) and public MP4 URL
-  doomscroll.mjs unshare <id>                   Disable its public watch page and MP4 URL
+  doomscroll.mjs share <id>                     Let anyone with its link watch it (no sign-in), and enable its MP4 URL
+  doomscroll.mjs unshare <id>                   Private again, every version
   doomscroll.mjs me
   doomscroll.mjs report on | off | status   Private lifecycle, tool outcomes and designated completion summaries (on by default)
   doomscroll.mjs gh                            Let DoomScroll.build read your PRs with your GitHub CLI sign-in (ask the user first)
@@ -152,6 +170,7 @@ function parseArgs(argv) {
     else if (arg === '--hook') args.hook = true
     else if (arg === '--settle') args.settle = true
     else if (arg === '--dry-run') args.dryRun = true
+    else if (arg === '--archived') args.archived = true
     else if (arg === '--no-outro') args.noOutro = true
     else if (arg.startsWith('--')) {
       const key = arg.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase())
@@ -166,8 +185,8 @@ function parseArgs(argv) {
 const origin = (process.env.DOOMSCROLL_URL || 'https://doomscroll.build').replace(/\/+$/, '')
 /** How the output names DoomScroll as a place: its host, e.g. doomscroll.build. */
 const host = new URL(origin).host
-/** A `/watch/<token>` page: anyone holding the link can watch, signed in or not. */
-const unlisted = url => /\/watch\/[0-9a-f]{32}$/.test(url)
+/** The one id people and commands use for a video, whichever version; the API's `id` is the request behind this version. */
+const idOf = video => video.shortId ?? video.id
 const CONFIG = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'doomscroll')
 const CREDENTIALS = join(CONFIG, 'credentials.json'), SETTINGS = join(CONFIG, 'settings.json'), REPORTING_OFF = join(CONFIG, 'reporting-off')
 const saved = () => { try { return JSON.parse(readFileSync(CREDENTIALS, 'utf8'))[origin]?.apiKey } catch { return undefined } }
@@ -431,15 +450,15 @@ function logStale(video) {
 }
 
 async function finish(video, args, extra = {}) {
-  if (video.status === 'failed') { process.stdout.write(`${JSON.stringify({ id: video.id, status: 'failed', error: video.error })}\n`); process.exit(2) }
+  if (video.status === 'failed') { process.stdout.write(`${JSON.stringify({ id: idOf(video), status: 'failed', error: video.error })}\n`); process.exit(2) }
   const watchUrl = video.links?.watchUrl || video.video?.watchUrl
-  if (watchUrl) log(`watch it on ${host}: ${watchUrl}${unlisted(watchUrl) ? ' (anyone with the link)' : ''}`)
+  if (watchUrl) log(`watch it on ${host}: ${watchUrl}${video.public ? ' (anyone with the link)' : ''}`)
   logStale(video)
-  const shouldOpen = !args.noOpen && !args.auto && (args.open || command === 'pr' || command === 'local' || command === 'video')
+  const shouldOpen = !args.noOpen && !args.auto && (args.open || command === 'pr' || command === 'local' || command === 'video' || command === 'update')
   const opened = shouldOpen && watchUrl ? openInBrowser(watchUrl) : undefined
-  const mp4 = await download(video.video.mp4Url, args.out || `doomscroll-${video.id}.mp4`)
+  const mp4 = await download(video.video.mp4Url, args.out || `doomscroll-${idOf(video)}.mp4`)
   const gif = args.gif ? await download(video.video.gifUrl, args.gif) : undefined
-  process.stdout.write(`${JSON.stringify({ id: video.id, status: 'succeeded', mp4, ...(gif ? { gif } : {}), previewUrl: video.video.previewUrl, watchUrl: video.video.watchUrl, publish: video.publish, shareable: video.shareable, shareUrl: video.video.shareUrl, ...(video.video.appUrl ? { appUrl: video.video.appUrl } : {}), ...(video.video.transcript ? { transcript: video.video.transcript } : {}), ...(shouldOpen ? { opened } : {}), ...(video.stale ? { stale: video.stale } : {}), ...extra })}\n`)
+  process.stdout.write(`${JSON.stringify({ id: idOf(video), ...(video.version ? { version: video.version } : {}), status: 'succeeded', mp4, ...(gif ? { gif } : {}), previewUrl: video.video.previewUrl, watchUrl: video.video.watchUrl, publish: video.publish, shareable: video.shareable, shareUrl: video.video.shareUrl, ...(video.video.appUrl ? { appUrl: video.video.appUrl } : {}), ...(video.video.transcript ? { transcript: video.video.transcript } : {}), ...(shouldOpen ? { opened } : {}), ...(video.stale ? { stale: video.stale } : {}), ...extra })}\n`)
 }
 
 const args = parseArgs(process.argv.slice(2))
@@ -452,6 +471,7 @@ if (args.language && !LANGUAGES.includes(args.language)) fail(`--language must b
 if (args.publish && args.noPublish) fail('choose --publish or --no-publish, not both')
 if (args.publish && (command === 'local' || command === 'video' || command === 'study')) fail('--publish is only available for pull requests')
 if (args.feed && command === 'pr') fail('--feed works with video, local and study, not pr: the video is on the pull request\'s own card')
+if (args.baseVersion !== undefined && command !== 'update' && command !== 'item') fail('--base-version goes with update and item update')
 if (args.auto && command !== 'pr') fail('--auto is only available for pull requests')
 if (args.comment && command !== 'pr') fail('--comment is only available for pull requests')
 if (args.shareable && args.private) fail('choose --shareable or --private, not both')
@@ -607,6 +627,12 @@ function readNotes(path) {
 }
 
 
+/** `--base-version <n>`: the version the caller looked at, so two agents never overwrite each other unseen. */
+function baseVersion({ baseVersion: value }) {
+  if (!/^[1-9]\d*$/.test(value ?? '')) fail('give --base-version <n>: the version you are changing ("currentVersion" from doomscroll.mjs get <id>)')
+  return Number(value)
+}
+
 async function itemCommand(action, args) {
   const id = args._[2]
   if (action === 'feedback') {
@@ -623,7 +649,7 @@ async function itemCommand(action, args) {
     if (!response.ok) fail(`${response.status} ${data.error || response.statusText}`, exitFor(response.status))
     return data
   }
-  if (!id) fail(`item ${action} needs ${action === 'post' ? 'a manifest file' : action === 'project' ? 'a project slug' : 'an item id'}`)
+  if (!id) fail(`item ${action} needs ${action === 'post' || action === 'create' ? 'a manifest file' : action === 'project' ? 'a project slug' : 'an item id'}`)
   if (action === 'project') {
     if (!args._[3] && args.group === undefined) fail('item project needs <slug> <scheme.json> and/or --group <name>')
     let scheme = {}
@@ -650,8 +676,10 @@ async function itemCommand(action, args) {
     return call(`/api/agent/items/${encodeURIComponent(id)}/responses`, { kind: 'comment', revision, text, ...sessionSource() })
   }
   if (action === 'tags') return call(`/api/agent/items/${encodeURIComponent(id)}/tags`, { tags: (args._[3] || '').split(',').filter(Boolean) }, 'PUT')
-  if (action !== 'post') fail('item takes post, follow, get, feedback, reply, tags, project or events')
-  const file = resolve(id), root = dirname(file), input = JSON.parse(readFileSync(file, 'utf8'))
+  if (!['post', 'create', 'update'].includes(action)) fail('item takes post, create, update, follow, get, feedback, reply, tags, project or events')
+  if (action === 'update' && !args._[3]) fail('usage: doomscroll.mjs item update <id> --base-version <n> <manifest.json>')
+  const base = action === 'update' ? baseVersion(args) : undefined
+  const file = resolve(action === 'update' ? args._[3] : id), root = dirname(file), input = JSON.parse(readFileSync(file, 'utf8'))
   const seen = new Set()
   for (const [path, sha] of [...Object.entries(input.manifest || {}), ...Object.entries(input.panelBlobs || {})]) {
     if (!/^[a-f0-9]{64}$/.test(sha)) fail(`invalid SHA-256 for ${path}`)
@@ -669,7 +697,15 @@ async function itemCommand(action, args) {
       await uploadBlob(endpoint, path, size, offset => { const n = readSync(fd, buffer, 0, Math.min(buffer.length, size - offset), offset); if (!n) fail(`short read: ${path}`); return buffer.subarray(0, n) })
     } finally { closeSync(fd) }
   }
-  const stored = await call('/api/agent/items', { ...input, ...sessionSource() })
+  let stored
+  if (action === 'update') {
+    // The item keeps its key; a manifest written for `item post` carries one, plus the fields an update may change.
+    const { item: { title, description, tags } = {}, kind, manifest, entry, panelBlobs, revision: _revision, postedAt: _postedAt, ...rest } = input
+    stored = await call(`/api/agent/items/${encodeURIComponent(id)}/versions`, { ...Object.fromEntries(Object.entries({ title, description, tags }).filter(([, value]) => value !== undefined)), ...rest, ...(manifest ? { upload: { kind, manifest, entry, ...(panelBlobs ? { panelBlobs } : {}) } } : {}), base_version: base, ...sessionSource() })
+  } else if (action === 'create' && input.manifest) {
+    const { kind, manifest, entry, panelBlobs, revision: _revision, ...rest } = input
+    stored = await call('/api/agent/items?create=1', { ...rest, upload: { kind, manifest, entry, ...(panelBlobs ? { panelBlobs } : {}) }, ...sessionSource() })
+  } else stored = await call(`/api/agent/items${action === 'create' ? '?create=1' : ''}`, { ...input, ...sessionSource() })
   if (stored.links?.watchUrl) log(`open it on ${new URL(stored.links.watchUrl).host}: ${stored.links.watchUrl}`)
   return stored
 }
@@ -1073,15 +1109,49 @@ else if (command === 'status') {
 }
 else if (command === 'share' || command === 'unshare') {
   if (!target) fail(`${command} needs an id`)
-  const { video } = await call(`/api/agent/videos/${encodeURIComponent(target)}/sharing`, { shareable: command === 'share' })
+  const { video } = await call(`/api/agent/content/${encodeURIComponent(target)}/sharing`, { shareable: command === 'share' })
   if (video.shareable) log(`anyone with this link can watch it on ${host}: ${video.links.watchUrl}`)
-  process.stdout.write(`${JSON.stringify({ id: video.id, shareable: video.shareable, shareUrl: video.video?.shareUrl ?? null, watchUrl: video.links.watchUrl })}\n`)
+  process.stdout.write(`${JSON.stringify({ id: idOf(video), shareable: video.shareable, shareUrl: video.video?.shareUrl ?? null, watchUrl: video.links.watchUrl })}\n`)
+}
+else if (command === 'list') {
+  const query = new URLSearchParams(Object.entries({ kind: args.kind, project: args.project, limit: args.limit, tags: args.tag.join(',') || undefined, archived: args.archived ? '1' : undefined }).filter(([, value]) => value !== undefined))
+  process.stdout.write(`${JSON.stringify(await call(`/api/agent/content?${query}`))}\n`)
+}
+else if (['get', 'read', 'comments', 'reply', 'archive', 'unarchive'].includes(command)) {
+  if (!target) fail(`${command} needs an id`)
+  const path = `/api/agent/content/${encodeURIComponent(target)}`, text = args._.slice(2).join(' ')
+  if (command === 'reply' && !text) fail('reply needs text')
+  const answer = command === 'get' ? await call(path) : command === 'read' ? await call(`${path}/text`)
+    : command === 'comments' ? await call(`${path}/comments?since=${encodeURIComponent(args.since || '0')}`)
+      : command === 'reply' ? await call(`${path}/comments`, { text, ...sessionSource() })
+        : await call(`${path}/archive`, { archived: command === 'archive' })
+  const url = (answer.video ?? answer.item)?.links?.watchUrl ?? answer.item?.url ?? answer.url
+  if (url) log(`open it on ${host}: ${url}`)
+  process.stdout.write(`${JSON.stringify(answer)}\n`)
+}
+else if (command === 'update') {
+  const base = target ? baseVersion(args) : fail('update needs an id'), words = args._.slice(2).join(' ')
+  const instructions = (words === '-' ? readFileSync(0, 'utf8') : words).trim(), notes = readNotes(args.notes), screens = readScreens(args.screen)
+  if (!instructions) fail('say what to change: doomscroll.mjs update <id> --base-version <n> "Start with the outage"')
+  if (args.file.length && args.prompt === undefined) fail('--file goes with --prompt "<the topic>"')
+  const { video, credits, created } = await call(`/api/agent/videos/${encodeURIComponent(target)}/versions`, {
+    base_version: base, instructions, ...Object.fromEntries(['language', 'style', 'quiz', 'retention'].filter(key => args[key] !== undefined).map(key => [key, args[key]])),
+    ...(notes ? { notes } : {}), ...(screens.length ? { screens } : {}), ...(args.diffFile ? { change: localChange(args) } : {}), ...(args.prompt !== undefined ? { prompt: promptRequest(args.prompt, args) } : {}),
+    ...(args.publish ? { publish: true } : args.noPublish ? { publish: false } : {}),
+  })
+  log(`${created ? 'queued' : 'already asked for:'} version ${video.version ?? video.currentVersion + 1} of ${idOf(video)} (${credits.unlimited ? 'unlimited' : `${credits.remaining} credits left`})`)
+  log(`it will be on ${host}: ${video.links.watchUrl}${video.public ? ' (anyone with the link can watch)' : ''}`)
+  if (args.noWait) process.stdout.write(`${JSON.stringify({ id: idOf(video), status: video.status, currentVersion: video.currentVersion, ...video.links })}\n`)
+  else await finish(await wait(video.id, args), args)
 }
 else if (command === 'download') {
   if (!target) fail('download needs an id')
   const { video } = await call(`/api/agent/videos/${encodeURIComponent(target)}`)
-  if (video.status !== 'succeeded') fail(`video is ${video.status}: ${video.error || video.stage}`)
-  await finish(video, args)
+  // While an update is being made, or after it failed, the short id still has the version people see.
+  const saved = video.status !== 'succeeded' && /^[0-9A-Za-z]{11}$/.test(target) ? video.finished : undefined
+  if (video.status !== 'succeeded' && !saved) fail(`video is ${video.status}: ${video.error || video.stage}`)
+  if (saved) log(`the update is ${video.status}; downloading version ${saved.version}`)
+  await finish(saved ? { ...video, status: 'succeeded', version: saved.version, video: saved } : video, args)
 } else if (command === 'pr' || command === 'local' || command === 'video') {
   const notes = readNotes(args.notes), screens = readScreens(args.screen)
   if (args.tag.length && command === 'pr') fail('--tag works with video and local, not pr')
@@ -1099,7 +1169,7 @@ else if (command === 'download') {
     answer = undefined
   }
   if (answer && !answer.response.ok) fail(`${answer.response.status} ${answer.data.error || answer.response.statusText}`, answer.response.status === 401 ? 3 : answer.response.status === 402 ? 4 : 1)
-  const { video, credits, automatic, watchUrl, connectUrl } = answer?.data ?? await call('/api/agent/videos', body)
+  const { video, credits, automatic, watchUrl, connectUrl, created } = answer?.data ?? await call('/api/agent/videos', body)
   if (!video) {
     // The DoomScroll GitHub App makes this PR's videos by itself: nothing was queued or charged.
     log(`the DoomScroll.build GitHub App makes this PR's video automatically; nothing was queued. Watch it on ${host}: ${watchUrl}`)
@@ -1107,11 +1177,12 @@ else if (command === 'download') {
     process.stdout.write(`${JSON.stringify({ status: 'automatic', watchUrl })}\n`)
     process.exit(0)
   }
-  log(`queued ${video.id} (${credits.unlimited ? 'unlimited' : `${credits.remaining} credits left`})`)
+  if (created === false && video.status === 'succeeded') log(`this video already exists; to change it: doomscroll.mjs update ${idOf(video)} --base-version ${video.currentVersion} "<what to change>"`)
+  else log(`${created === false ? 'already being made:' : video.currentVersion ? `queued version ${video.currentVersion + 1} of` : 'queued'} ${idOf(video)} (${credits.unlimited ? 'unlimited' : `${credits.remaining} credits left`})`)
   // Where the video will be, known now: the links go live when it is done, so a caller can hand them on without waiting.
-  if (video.links?.watchUrl) log(`it will be on ${host}: ${video.links.watchUrl}${unlisted(video.links.watchUrl) ? ' (anyone with the link can watch)' : ''}`)
+  if (video.links?.watchUrl) log(`it will be on ${host}: ${video.links.watchUrl}${video.public ? ' (anyone with the link can watch)' : ''}`)
   const tip = { ...(automatic === false ? { tip: `Connect GitHub at ${connectUrl} and every new PR gets its video automatically.` } : {}), ...(args.comment ? commentOnPr(body.pr, video) : {}) }
-  if (args.noWait) process.stdout.write(`${JSON.stringify({ id: video.id, status: video.status, ...(video.links ?? {}), ...tip })}\n`)
+  if (args.noWait) process.stdout.write(`${JSON.stringify({ id: idOf(video), status: video.status, ...(video.links ?? {}), ...tip })}\n`)
   else await finish(await wait(video.id, args), args, tip)
 } else if (command === 'study') {
   const study = promptRequest(args._.slice(1).join(' '), args)

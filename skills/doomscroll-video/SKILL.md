@@ -17,11 +17,31 @@ You are the one who knows the code. DoomScroll.build is the one that makes video
 Nothing is rendered on this machine. The script is a thin client (`scripts/doomscroll.mjs`, Node 18+, no dependencies).
 Never build the video yourself (no Remotion, ffmpeg slideshows or TTS scripts): DoomScroll.build makes it.
 
-**If the doomscroll MCP tools are available** (`create_video`, `create_review_stack`, `get_video`, `set_video_sharing`, `account`), use them instead of the script:
-the client already signed in, `create_video` takes the same `pr` or `change` plus `language`, `notes` and optional `shareable`, and
-`create_video` answers at once with `links` (where the video will be: `watchUrl`, `appUrl`, `previewUrl`, `shareUrl`), so you can hand them on
-and carry on; `get_video` adds the MP4 download when it is done. Everything else
-below (ask once, investigate, write the notes, put it in the PR) is the same.
+**If the doomscroll MCP tools are available** (`guide`, `create_video`, `update_video`, `get_item`, …), use them instead of the script: the client
+already signed in. `create_video` takes the same `pr`, `change` or `prompt` plus `language`, `notes` and optional `shareable`, and answers at once
+with the video's `id` and `url` (its page, where it will play), so you can hand the link on and carry on; `get_item` adds the MP4 download when it
+is done. Everything else below (ask once, investigate, write the notes, put it in the PR) is the same.
+
+## Create once, then update
+
+Every video and review item has **one short id and one link**, `https://doomscroll.build/watch/<id>`, for all its versions. Create it once. When
+the user wants it changed, make its next version: the link stays, and the comments stay one conversation. Never post a remake as a new
+video, or under a new `item.key` such as `-v2`.
+
+| To | MCP tool | Script |
+| --- | --- | --- |
+| Make a video | `create_video` | `pr`, `local`, `video` |
+| Change a video (1 credit) | `update_video` | `update <id> --base-version <n> "<what to change>"` |
+| Post a card for review | `create_review` | `item create <file.json>` |
+| Change that card | `update_review` | `item update <id> --base-version <n> <file.json>` |
+| Find, check, read | `list_items`, `get_item`, `read_item` | `list`, `get <id>`, `read <id>` |
+| Read and answer comments | `read_comments`, `reply_comment` | `comments <id>`, `reply <id> <text>` |
+| Share by link | `set_sharing` | `share <id>`, `unshare <id>` |
+| Take out of the feed, bring back | `archive_item`, `unarchive_item` | `archive <id>`, `unarchive <id>` |
+
+The base version is the `currentVersion` you looked at (`get`). If someone made a newer one, the update is refused and names it: read that one
+first. An update reuses the notes, screenshots and diff you sent before; send only what is new. A pull request's video is made again from its
+newest commit, so `update` is also how you refresh it after a push.
 
 **One feature across PRs?** Group related PRs across repos yourself, dependencies first. Skip the single-PR submission steps below for this feature.
 
@@ -278,7 +298,7 @@ node ${CLAUDE_SKILL_DIR}/scripts/doomscroll.mjs local --title "Cache search resu
   already know>" [--file notes.md]... [--language en] [--quiz] [--retention]`. It plans 3–5 subtopics from the basics up, makes a short video and
   flashcards (question on the front, answer on the back) for each, all under one `#study-…` hashtag in their feed, and prints
   the feed link (`feedUrl`); give the user that link. About 5 credits (1 for the plan, 1 per video); `--no-wait` returns at once.
-- Other commands: `status <id>`, `download <id> --out file.mp4`, `share <id>`, `unshare <id>`, `me`. `--no-wait` submits and prints the id plus the links the video will have (`watchUrl`, `previewUrl`, `shareUrl`, live once it is done):
+- Other commands: `list`, `get <id>`, `read <id>` (see "Create once, then update"), `status <id>`, `download <id> --out file.mp4`, `share <id>`, `unshare <id>`, `me`. `--no-wait` submits and prints the id plus the links the video will have (`watchUrl`, `previewUrl`, `shareUrl`, live once it is done):
   use it whenever the work should not wait for the render.
 - Publication: when the user wants the video in the PR, use `--publish` or MCP `publish: true`. This works with their GitHub account without installing the GitHub App on the organization. Stealth mode must be off. Omit the flag or use `--no-publish` for a private request.
 - Placement: `--tag` (a #hashtag; it can name the user's project), `--stack "<title>"` (also puts the card in that stack) and, except for `pr`, `--feed library` (no attention asked: the card is only in All videos). Leave them out unless the user asked.
@@ -292,8 +312,8 @@ node ${CLAUDE_SKILL_DIR}/scripts/doomscroll.mjs local --title "Cache search resu
 - The same PR commit, skin and language is one video: submitting it again returns the existing one at no charge.
 
 Result: `{"id","status":"succeeded","mp4","gif","previewUrl","watchUrl","appUrl","shareable","shareUrl","transcript"}`. `shareUrl` is the stable public-by-link narrated MP4 when enabled; `previewUrl` is a public silent GIF;
-`watchUrl` is where people watch it on doomscroll.build: `/watch/<token>`, which anyone with the link can open without signing in
-(a published PR video, or one shared by link), else the sign-in gated card of a private video; `appUrl` is always the in-app
+`watchUrl` is its one link on doomscroll.build, `/watch/<id>`, the same for every version. Anyone can open it without signing in when the
+video is published on a PR or shared by link; a private one asks its owner to sign in. `appUrl` is always the in-app
 card (a PR's card, or `/?local=<id>` for local changes). `transcript`, when the video has one, is its spoken text in
 seconds (`chapters`, `segments` with `start`/`end`/`text`/`chapter`); cite moments as `[m:ss]`, and `appUrl` plus `&t=<seconds>`
 opens the video at that second.
@@ -306,8 +326,8 @@ order, base first), save a named stack: `doomscroll.mjs stack <PR URL> <PR URL> 
 prints `{"id", "url"}`; the same `--title` adds to that stack later. Give the user the `url`.
 
 Watch or spot-check the MP4 before handing it over when you can (for example, extract a few frames with `ffmpeg` if it
-is installed). If the video misses something important, improve the notes and submit again; a changed local diff or
-note is a new video and costs one credit.
+is installed). If the video misses something important, use `update <id> --base-version <n> "<what is missing>"` with the
+better notes: the next version of the same video, one credit.
 
 Do not substitute a locally assembled FFmpeg slideshow for the hosted narrated portrait video. Screenshots are evidence inputs to DoomScroll.build, not the entire video.
 
@@ -336,7 +356,7 @@ to the repository, and never post a second video comment.
 
 Everything else stays hosted on DoomScroll.build; never write any other video comment than `--comment`'s. For local changes, open the PR first and make an explicit PR video request if publication is wanted.
 
-Installing the MCP server or this skill alone never submits PRs by itself; the Claude Code plugin's hooks ask you to after a push (see "When to reach for it"). Invoke `create_video` as part of the requested PR/video workflow, confirm the returned job id, and poll `get_video` through completion. If submission fails before a job exists, tell the user the actual error and how to fix it rather than claiming a video is cooking.
+Installing the MCP server or this skill alone never submits PRs by itself; the Claude Code plugin's hooks ask you to after a push (see "When to reach for it"). Invoke `create_video` as part of the requested PR/video workflow, confirm the returned job id, and poll `get_item` through completion. If submission fails before a job exists, tell the user the actual error and how to fix it rather than claiming a video is cooking.
 
 ## The DoomScroll.build inbox (only when asked)
 

@@ -3,7 +3,7 @@ import { basename, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { digest } from './reporting.mjs'
 
-const CREATING = new Set(['pr', 'local', 'video', 'study', 'push'])
+const CREATING = new Set(['pr', 'local', 'video', 'study', 'push', 'update'])
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const clip = (value, max) => typeof value === 'string' && value.trim() ? [...value.trim().replace(/\s+/g, ' ')].slice(0, max).join('') : undefined
 
@@ -26,17 +26,17 @@ export function transcriptFiles(roots) {
 /** What a tool call could have made: a PR (`gh pr create`), or DoomScroll cards (the client's create commands, PR video script, or a DoomScroll MCP tool). */
 function kindOf(block) {
   if (block?.type !== 'tool_use') return
-  if (/doomscroll/i.test(block.name ?? '') && /create_video|submit_review/.test(block.name)) return 'doomscroll'
+  if (/doomscroll/i.test(block.name ?? '') && /(?:create|update)_(?:video|review)$|submit_review/.test(block.name)) return 'doomscroll'
   const command = block.name === 'Bash' && typeof block.input?.command === 'string' ? block.input.command : ''
   if (/(?:^|[;&|(])\s*gh\s+pr\s+create\b/m.test(command)) return 'pr'
-  const client = /doomscroll\.mjs['"]?\s+(item\s+post|[a-z-]+)/.exec(command)?.[1]
-  if (client === 'item post' || CREATING.has(client) || /\bpr-video\.sh\b/.test(command)) return 'doomscroll'
+  const client = /doomscroll\.mjs['"]?\s+(item\s+(?:post|create|update)|[a-z-]+)/.exec(command)?.[1]
+  if (client?.startsWith('item ') || CREATING.has(client) || /\bpr-video\.sh\b/.test(command)) return 'doomscroll'
 }
 
 const textOf = content => typeof content === 'string' ? content : Array.isArray(content) ? content.map(part => typeof part?.text === 'string' ? part.text : '').join('\n') : ''
 const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-/** Card locators in a tool's output: PR URLs for `gh pr create`; this origin's `?local=`, `?item=` and `?pr=` links for DoomScroll calls. */
+/** Card locators in a tool's output: PR URLs for `gh pr create`; this origin's `?local=`, `?item=` and `?pr=` links for DoomScroll calls, else its `/watch/<id>` (`item:<id>`, which the server looks up). */
 export function cardsIn(kind, output, host) {
   const found = []
   if (kind === 'pr') for (const m of output.matchAll(/https:\/\/github\.com\/([\w-]+)\/([\w.-]+)\/pull\/([1-9]\d*)\b/g)) found.push(`${m[1]}/${m[2]}/${m[3]}`)
@@ -50,6 +50,7 @@ export function cardsIn(kind, output, host) {
       else if (m[1] === 'pr' && /^[\w-]+\/[\w.-]+\/[1-9]\d*$/.test(value)) found.push(value)
     }
   }
+  if (kind !== 'pr' && !found.length) for (const m of output.matchAll(new RegExp(`https?://${escape(host)}/watch/([0-9A-Za-z]{11})(?![0-9A-Za-z])`, 'g'))) found.push(`item:${m[1]}`)
   return [...new Set(found)]
 }
 

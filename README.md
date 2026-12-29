@@ -66,7 +66,18 @@ Optional and separate from the skill, for clients without a terminal. One URL, `
 
 The install command above targets the Claude Code skill only. Neither it nor the plugin registers the MCP server. For another agent, select that current agent with the installer's `-a` option and use global installation only if that agent supports it. Do not default to all agents globally.
 
-Tools: `create_video`, `get_video`, `set_video_sharing` and `account`. A local-change video is public only to anyone with its unguessable link by default; a PR video defaults private. Either can be changed later. No OAuth in your client?
+Tools, by what they do (`guide` has the full instructions, one topic at a time):
+
+- Create: `create_video`, `create_review`, `create_study`, `create_review_stack`
+- Change what exists (the next version, same id and link): `update_video`, `update_review`
+- Read: `list_items`, `get_item`, `read_item`
+- Comments: `read_comments`, `reply_comment`, and `review_events` for everything that changed
+- Share and tidy: `set_sharing`, `archive_item`, `unarchive_item`, `set_review_tags`, `set_review_project`, `name_session`, `account`
+
+`update_*` takes the version you looked at (`base_version`) and refuses when a newer one exists. Earlier names (`get_video`, `set_video_sharing`, `submit_review`,
+`get_review`, `list_reviews`, `review_feedback`, `respond_to_review`) still work but are no longer listed.
+
+A local-change video is public only to anyone with its unguessable link by default; a PR video defaults private. Either can be changed later. No OAuth in your client?
 Send `Authorization: Bearer <key>` with a key from Settings → Agent access.
 
 ## What happens
@@ -87,6 +98,9 @@ access**.
 
 ## API
 
+Every video and review item has one short id (`shortId`, 11 characters, case sensitive) and one link, `https://doomscroll.build/watch/<id>`, for all
+its versions. Every `<id>` below is that id; the longer ids from earlier answers keep working.
+
 The skill's script (`skills/doomscroll-video/scripts/doomscroll.mjs`, Node 18+, no dependencies) calls a small
 bearer-token API (`Authorization: Bearer <key>`). The key comes from `doomscroll.mjs login` or `DOOMSCROLL_API_KEY`. Every request to the configured DoomScroll.build origin, including sign-in, polls, downloads and upload parts, sends `X-DoomScroll-Client: doomscroll-cli`, `X-DoomScroll-Version` (the plugin release) and `X-DoomScroll-Distribution` (`claude-plugin` or `standalone`). The client refuses any request for another origin. `.claude-plugin/plugin.json` is the release source of truth. `node hooks/generate-release.mjs` regenerates the standalone `scripts/release.json`, and `--check` fails when the two differ.
 
@@ -98,7 +112,12 @@ bearer-token API (`Authorization: Bearer <key>`). The key comes from `doomscroll
 | `POST /api/agent/study` `{"study": {"text", "title"?, "content"?, "files"?}, "language"?, "style"?, "quiz"?, "retention"?, "feed"?, "stack"?, "tags"?, "shareable"?}` | A study pack (same limits as `prompt`): the planner writes 3–5 subtopics from the basics up, then each gets a video and 3–5 flashcards (text cards with the answer in a `back` panel), all tagged `study-<slug>`. Answers `202 {"pack": {"id", "title", "tag", "status": "planning", "estimatedCredits", "links": {"feedUrl"}}}`; 1 credit for the plan (refunded if planning fails) plus 1 per video; the other options apply to every video of the pack. `doomscroll.mjs study` sends it |
 | `GET /api/agent/study/<id>` | `{"pack": {"id", "title", "tag", "status": "planning" \| "ready" \| "failed", "videos", "flashcards", "error"?, "links"}}` |
 | `GET /api/agent/videos/<id>` | Status/progress, `publish`, `shareable`, `links`, and when ready authenticated downloads plus `video.transcript` (`{chapters: [{name, start, end}], segments: [{start, end, text, chapter}]}` in seconds, or null), and `stale` (`{commitsBehind, additions, deletions, rewritten, headSha}` when the PR has commits newer than the video's, else null) |
-| `POST /api/agent/videos/<id>/sharing` `{"shareable": true|false}` | Enable or revoke its stable unguessable public MP4 link |
+| `POST /api/agent/videos/<id>/versions` `{"base_version", "instructions", "notes"?, "screens"?, "change"? \| "prompt"?, "language"?, "style"?, "quiz"?, "retention"?, "publish"?}` | The next version of a video, at the same id and link (1 credit, refunded if it fails). `base_version` is its `currentVersion`; `409` names the current one when it moved on, or says a version is already being made. What you leave out is reused; a PR is read at its newest commit. `doomscroll.mjs update` sends it |
+| `GET /api/agent/content?kind=&tags=a,b&project=&archived=1&limit=` | `{items: [{id, kind: "video" \| "review", title, version, status, url, tags, archived, updatedAt}]}`: your videos and review items, newest first (`list`) |
+| `GET /api/agent/content/<id>`, `GET /api/agent/content/<id>/text` | Its state (`get`); its transcript, text or link (`read`) |
+| `GET /api/agent/content/<id>/comments?since=<cursor>`, `POST /api/agent/content/<id>/comments` `{"text"}` | The conversation, each comment with its version, and a reply (`comments`, `reply`). A pull request's comments are on GitHub |
+| `POST /api/agent/content/<id>/archive` `{"archived": true\|false}` | Out of the feed, or back (`archive`, `unarchive`); your own videos and review items, not pull requests |
+| `POST /api/agent/content/<id>/sharing`, `POST /api/agent/videos/<id>/sharing` `{"shareable": true\|false}` | Let anyone with its link watch it, or make every version private again (`share`, `unshare`) |
 | `GET /api/agent/events?since=<id>&limit=<n>` | What changed for this key's login after event `since` (exclusive; default 0, ≤ 500 per page), oldest first, as `{events: [{id, type, source, subject, time, task, media, data}]}`: `task.queued` / `task.stage` / `task.failed` / `task.succeeded` (`media` = the finished video's token) and `submission.created` (`data.duplicate`). Events are kept 30 days; `410 {resync: true}` means `since` is older than what is kept, so re-read your videos and continue from the newest id |
 | `POST /api/agent/items` `{"item": {"key": "ext:<project>/<id>", "title", "description"?, "tags"?}, "text" \| "url": {"url", "excerpt"?}, "request"?, "postedAt"?, "source"?}` | A Markdown or link review card (≤ 256 KiB) for any key owner; `doomscroll.mjs push` sends these. Same key = same card; unchanged content answers `duplicate` with no new revision |
 | `doomscroll.mjs ask on\|off\|status`, `ask --hook`, `ask --settle` | Claude Code questions as feed cards: `POST /api/agent/items` with `"choices": {"multi"?, "options": [{"id", "label", "tone": "accept"}]}` (the card's own answer set), then `GET /api/agent/responses?items=<id,…>` (only those cards, and only they count as delivered) for your answer: `approve`/`verdict` with `option`, a multi-select `verdict` with `options`, or a `comment`. `limit=<n>` keeps the newest n. Each card's video: `POST /api/agent/videos` with `{"question": {"item", "header", "question", "multiSelect", "options": [{"label", "description", "preview"?}], "context", "project", "index", "of"}}` |
@@ -137,11 +156,11 @@ unchanged content is no new revision. Every line is checked before anything is s
 `doomscroll.mjs watermark <video>` adds the same watermark, outro and jingle to any video with your local ffmpeg (logo in
 `skills/doomscroll-video/assets/`).
 
-Every video answer carries `links` from the moment it is queued: where the video will be. `watchUrl` is the page to show the user as a clickable link: `https://doomscroll.build/watch/<token>`, which anyone holding the link can watch without signing in (an unlisted video: a published PR video or one shared by link), else the sign-in gated card for a private video; `appUrl` is always the in-app card (`/?pr=…` or `/?local=…`); `previewUrl` is the public silent GIF; `shareUrl` the raw public MP4 when sharing is on. They go live when it is done (until then the watch page says the video is still cooking), so a workflow can pass them on without waiting.
+Every video answer carries `links` from the moment it is queued: where the video will be. `watchUrl` is the page to show the user as a clickable link: `https://doomscroll.build/watch/<id>`, the same for every version. `public: true` means anyone holding it can watch without signing in (a published PR video or one shared by link); a private video asks its owner to sign in; `appUrl` is always the in-app card (`/?pr=…` or `/?local=…`); `previewUrl` is the public silent GIF; `shareUrl` the raw public MP4 when sharing is on. They go live when it is done (until then the watch page says the video is still cooking), so a workflow can pass them on without waiting.
 
 `publish`: PR-only explicit opt-in, default `false`. Repeating a completed private request with publication enabled reuses its saved video without another render or credit. This does not enable public MP4 sharing. Installing the MCP server or the skill alone does not submit PRs; only the Claude Code plugin's hooks do, and `auto off` stops them.
 
-`shareable`: local changes default `true`; PR videos default `false`. Shared, `watchUrl` is its unlisted watch page and the stable `video.shareUrl` its MP4, both keyed by a random 128-bit locator. Change it later with `doomscroll.mjs share <id>` / `unshare <id>` or `set_video_sharing`. `tags` (prompt and change videos and study packs; `--tag` in the client): up to 8 labels you choose, shown as #hashtags on the card and found by the feed's Hashtags filter; each becomes a lowercase slug of at most 32 characters (`#Release Notes` → `release-notes`), and another tag set makes another video. `quiz` (`--quiz` / `--no-quiz`): multiple-choice cards the viewer answers in the app after the video. `retention` (`--retention` / `--no-retention`): the voice asks 2–3 open-ended questions at the end of the video. They are independent; both default on for pull requests and code changes and off for topics and study packs, and `retention: true` with `style: manim` is refused, since that look cannot ask aloud. Setting one to another value than an existing video's makes another video. `feed` (`--feed`, not for pull requests, whose card is the pull request's own): `review` (default, My Reviews) or `library` (asks for no attention; only in All videos). `stack` (`--stack`): the title of one of your stacks (a new title makes one) or its id. `screens`: up to 4 `{caption, image}` screenshots of the UI the change touches (image = a base64 data URL, PNG/JPEG/WebP ≤ 1.5 MB); the video cuts to each one. `theme`: `classic` (the default and only skin; omit it). `style` (the look): `midnight`, `sketch-marker`, `sketch-crayon` or `manim` (3Blue1Brown style); default: your DoomScroll.build Settings → Look, else `midnight`; another look makes another video. `language`: one of `en ar es fr de pt tr hi id ja ko zh` (default:
+`shareable`: local changes default `true`; PR videos default `false`. Shared, anyone can open `watchUrl`, and `video.shareUrl` is its MP4. Change it later with `doomscroll.mjs share <id>` / `unshare <id>` or `set_sharing`. `tags` (prompt and change videos and study packs; `--tag` in the client): up to 8 labels you choose, shown as #hashtags on the card and found by the feed's Hashtags filter; each becomes a lowercase slug of at most 32 characters (`#Release Notes` → `release-notes`), and another tag set makes another video. `quiz` (`--quiz` / `--no-quiz`): multiple-choice cards the viewer answers in the app after the video. `retention` (`--retention` / `--no-retention`): the voice asks 2–3 open-ended questions at the end of the video. They are independent; both default on for pull requests and code changes and off for topics and study packs, and `retention: true` with `style: manim` is refused, since that look cannot ask aloud. Setting one to another value than an existing video's makes another video. `feed` (`--feed`, not for pull requests, whose card is the pull request's own): `review` (default, My Reviews) or `library` (asks for no attention; only in All videos). `stack` (`--stack`): the title of one of your stacks (a new title makes one) or its id. `screens`: up to 4 `{caption, image}` screenshots of the UI the change touches (image = a base64 data URL, PNG/JPEG/WebP ≤ 1.5 MB); the video cuts to each one. `theme`: `classic` (the default and only skin; omit it). `style` (the look): `midnight`, `sketch-marker`, `sketch-crayon` or `manim` (3Blue1Brown style); default: your DoomScroll.build Settings → Look, else `midnight`; another look makes another video. `language`: one of `en ar es fr de pt tr hi id ja ko zh` (default:
 your DoomScroll.build setting). `notes`: `summary`, `why`, `howItWorks`, `architecture`, `risks`, `audience` (text), `flows`
 (≤ 10 strings) and `components` (≤ 20 of `{name, kind, role?, change?, tech?}`); the skill explains each field.
 
@@ -161,7 +180,9 @@ One file uses its SHA as the revision; a bundle uses the SHA of its sorted manif
 Panels and tags are annotations, not reviewed bytes. `postedAt` preserves source chronology.
 
 ```sh
-node doomscroll.mjs item post manifest.json
+node doomscroll.mjs item create manifest.json          # refused when the key exists
+node doomscroll.mjs item update <id> --base-version 1 manifest.json   # the next version of that item
+node doomscroll.mjs item post manifest.json            # either of the two, whichever applies
 node doomscroll.mjs item follow <id>
 node doomscroll.mjs item feedback --project demo --since 0 --latest 1 --json
 node doomscroll.mjs item get <id>                     # the raw {item}: current revision, state, responses
@@ -192,7 +213,8 @@ attempts or deadlines (retry later; nothing is assumed done).
 |---|---|
 | `HEAD /api/agent/blobs/:sha256` | 200 complete, 204 partial, 404 unknown to this account; `Upload-Offset`, `Upload-Length`, `Upload-Complete` headers |
 | `PUT /api/agent/blobs/:sha256` | Raw `application/octet-stream`, `Content-Range: bytes start-end/total`, parts up to 64 MiB; `{sha256,bytes,offset,complete}` |
-| `POST /api/agent/items` | `{item:{key,title,description?,tags?},manifest,entry,kind,revision?,panels?,panelBlobs?,request?,postedAt?,source?}`; `kind` is video/audio/image/html/text/url; answers `{submissionId,itemKey,itemId,mediaId,revision,duplicate,links,state}`; `links.watchUrl` is the item's doomscroll.build page (`/?item=<key>&owner=<you>`, sign-in gated): show it to the user |
+| `POST /api/agent/items` | `{item:{key,title,description?,tags?},manifest,entry,kind,revision?,panels?,panelBlobs?,request?,postedAt?,source?}`; `kind` is video/audio/image/html/text/url; answers `{submissionId,itemKey,itemId,mediaId,revision,duplicate,links,state}`; `links.watchUrl` is the item's doomscroll.build page (`/watch/<id>`, sign-in gated): show it to the user. A key that exists gets a new version; with `?create=1` it is a 409 naming the item instead |
+| `POST /api/agent/items/:id/versions` | `{base_version, text? \| url? \| upload?: {kind,manifest,entry,panelBlobs?}, title?, description?, tags?, panels?, request?, choices?}`; the next version, keeping every field left out; 409 names the current version when `base_version` is not it |
 | `POST /api/agent/items/:id/follow` | `{source:{tmuxSession,tmuxPane,cwd}}`; explicitly bind this session to future feedback on current bytes; answers `{item,revision,following:true,state,done}` |
 | `GET /api/agent/items/:id` | `{item}` with revisions, media, responses, derived pending/accepted/blocked state and `links.watchUrl` |
 | `GET /api/agent/items?tags=a,b&project=demo` | `{items}`; tags use AND |
